@@ -34,7 +34,7 @@ end
 @inline _lattice_plot_kind(::Wiggler) = :wiggler
 @inline _lattice_plot_kind(::Union{LongitudinalRLCWake,LongitudinalWake}) = :wake
 @inline _lattice_plot_kind(::Union{StrongThinGaussianBeam,StrongGaussianBeam}) = :beambeam
-@inline _lattice_plot_kind(::SpaceCharge) = :space_charge
+@inline _lattice_plot_kind(::Union{SpaceCharge,SpaceCharge25D,FrozenSpaceCharge25D}) = :space_charge
 @inline _lattice_plot_kind(::Union{Patch,Translation,YRotation}) = :patch
 
 function _lattice_plot_kind(element::Marker)
@@ -60,7 +60,7 @@ end
 @inline _lattice_plot_height(::Wiggler) = 0.65
 @inline _lattice_plot_height(::Union{LongitudinalRLCWake,LongitudinalWake}) = -0.45
 @inline _lattice_plot_height(::Union{StrongThinGaussianBeam,StrongGaussianBeam}) = -0.55
-@inline _lattice_plot_height(::SpaceCharge) = -0.55
+@inline _lattice_plot_height(::Union{SpaceCharge,SpaceCharge25D,FrozenSpaceCharge25D}) = -0.55
 @inline _lattice_plot_height(::Union{Patch,Translation,YRotation}) = -0.30
 
 @inline _lattice_plot_centered(::AbstractElement) = false

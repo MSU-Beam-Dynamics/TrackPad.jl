@@ -26,6 +26,7 @@ end
         include_isolated(:VerifyObserve, "verify_observe.jl")
         include_isolated(:VerifyReviewFixes, "verify_review_fixes.jl")
         include_isolated(:VerifyBeamBeam, "verify_beambeam.jl")
+        include_isolated(:VerifySpaceCharge, "verify_space_charge.jl")
         include_isolated(:VerifyGPU, "verify_gpu.jl")
         include_isolated(:VerifyIO, "verify_io.jl")
         include_isolated(:VerifyExamples, "verify_examples.jl")

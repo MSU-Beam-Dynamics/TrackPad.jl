@@ -64,14 +64,14 @@ export Marker, Patch, Drift, Quadrupole, Sextupole, Octupole
 export SBend, RFCavity, ThinMultipole, Solenoid, Corrector
 export DriftSC, QuadrupoleSC, SextupoleSC, OctupoleSC, SBendSC
 export RBend, RBendSC, ERBend, LBend
-export SpaceCharge, Translation, YRotation
+export SpaceCharge, SpaceCharge25D, FrozenSpaceCharge25D, Translation, YRotation
 export HKicker, VKicker
 export Wiggler, CrabCavity, AccelCavity, LongitudinalRFMap
 export LorentzBoost, InvLorentzBoost
 export StrongThinGaussianBeam, StrongGaussianBeam
-export classical_radius, beambeam_amplitude, gaussian_beam_field, faddeeva_w, CLASSICAL_RADIUS_EV_M
+export classical_radius, beambeam_amplitude, gaussian_beam_field, gaussian_beam_potential, faddeeva_w, CLASSICAL_RADIUS_EV_M
 export LongitudinalRLCWake, LongitudinalWake, wakefieldfunc_RLCWake, wakefieldfunc
-export physical_wake_scale
+export physical_wake_scale, freeze_space_charge
 export TimeContext, TimeFunction, TimeDependentParam, Time, RealTime, Turn
 export teval, time_lower, static_timecheck
 export TimeVaryingElement, timed, materialize

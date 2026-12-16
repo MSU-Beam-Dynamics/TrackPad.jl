@@ -4,6 +4,26 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **`SpaceCharge25D`**: thin, self-consistent 2.5-D symplectic space-charge
+  kick of a Gaussian bunch (J. Qiang, LBNL-2001674), for serial
+  `track!`/`linepass!` on CPU. Bunch moments come from `beam_covariance` at
+  every pass. The transverse kick reuses `gaussian_beam_field`
+  (Bassetti–Erskine), and the longitudinal kick uses the potential of the same
+  field, referenced to a `pipe_radius`. Single-particle tracking, optics,
+  `threaded=true` and `GPULattice` reject it. See the conventions page.
+- **`FrozenSpaceCharge25D` and `freeze_space_charge`**: the space-charge kick
+  with the bunch moments held fixed, as a single-particle element with a
+  symplectic transfer map. `freeze_space_charge(lat, coords, beam)` freezes
+  every `SpaceCharge25D` of a line on the bunch arriving there; the frozen line
+  tracks that bunch bit for bit like the collective one. `transfer_map`,
+  `tpsa_map` (elliptical beams too) and Enzyme accept it.
+- **`gaussian_beam_potential(x, y, σx, σy)`**: the potential of
+  `gaussian_beam_field` (`E = -∇φ`, `φ(0,0) = 0`).
+
 ## [0.2.0] — 2026-09-18
 
 First public release. Earlier development snapshots (0.1.0) were never

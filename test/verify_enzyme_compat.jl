@@ -183,3 +183,54 @@ end
         method=:nested_forward,
     )
 end
+
+@testset "Enzyme through space charge" begin
+    using Random, LinearAlgebra
+    proton = Beam(kinetic = 400e6, mass = TrackPad.M_PROTON)
+    rng = MersenneTwister(11)
+    X = randn(rng, 300, 6) .* [1.5e-3 1e-4 0.6e-3 1e-4 0.2 1e-3]
+    sc = SpaceCharge25D(2.0, 2e11; pipe_radius = 0.04)
+    line = Lattice(AbstractElement[Drift(1.0), sc, Quadrupole(0.3, 1.2), Drift(1.0)])
+    flat = freeze_space_charge(line, X, proton)
+    fr = flat.elements[2]
+    mode = Enzyme.set_runtime_activity(Enzyme.Forward)
+    unit(j, T = Float64) = SVector{6,T}(ntuple(k -> k == j ? one(T) : zero(T), 6))
+
+    # Frozen moments: the 6x6 map of the line by forward mode equals the
+    # Taylor map (whose field comes from the quadrature, < 1e-8 relative).
+    orb = SVector(fr.xc + 1e-4, 1e-5, fr.yc - 2e-4, 0.0, fr.zc + 0.05, 1e-4)
+    J = zeros(6, 6)
+    for j in 1:6
+        d = Enzyme.autodiff(mode, Enzyme.Const(r -> linepass(flat, r, proton)), Enzyme.Duplicated(orb, unit(j)))[1]
+        J[:, j] = d
+    end
+    Jt = TrackPad._tpsa_linear(r -> linepass(flat, r, proton), orb)[2]
+    @test norm(J - Jt) <= 1e-7 * norm(Jt)
+    Js = [0 1 0 0 0 0; -1 0 0 0 0 0; 0 0 0 1 0 0; 0 0 -1 0 0 0; 0 0 0 0 0 1; 0 0 0 0 -1 0]
+    @test norm(J' * Js * J - Js) <= 1e-10 * norm(J)^2
+
+    # Derivative with respect to an element parameter (the strength K).
+    function px_out(K)
+        e = FrozenSpaceCharge25D(K, fr.sigx, fr.sigy, fr.sigz; xc = fr.xc, yc = fr.yc, zc = fr.zc, g = fr.g)
+        lat = Lattice(AbstractElement[Drift(1.0), e, Drift(1.0)])
+        return linepass(lat, orb, proton)[2]
+    end
+    dK = Enzyme.autodiff(mode, Enzyme.Const(px_out), Enzyme.Duplicated(fr.K, 1.0))[1]
+    h = 1e-3 * fr.K
+    @test isapprox(dK, (px_out(fr.K + h) - px_out(fr.K - h)) / 2h; rtol = 1e-8)
+
+    # The collective element: moving one particle moves the bunch moments and
+    # so every other particle's kick. Forward mode through track! on the whole
+    # bunch, against central differences.
+    f!(c) = (track!(c, line, proton); nothing)
+    c = copy(X)
+    dc = zeros(size(X))
+    dc[5, 1] = 1.0
+    Enzyme.autodiff(mode, Enzyme.Const(f!), Enzyme.Const, Enzyme.Duplicated(c, dc))
+    hx = 1e-9
+    Xp = copy(X); Xp[5, 1] += hx
+    Xm = copy(X); Xm[5, 1] -= hx
+    fd = (track(line, Xp, proton) - track(line, Xm, proton)) / 2hx
+    @test norm(dc - fd) <= 1e-6 * norm(fd)
+    @test abs(dc[6, 2]) > 0      # coupling to another particle through the moments
+end

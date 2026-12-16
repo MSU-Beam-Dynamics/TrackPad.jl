@@ -259,6 +259,47 @@ SBendSC
 RBendSC
 ```
 
+### 2.5-D symplectic space charge
+
+`SpaceCharge25D` is a thin, self-consistent space-charge kick for a Gaussian
+bunch (J. Qiang, LBNL-2001674). At each pass it measures the centroid and rms
+sizes of the bunch with [`beam_covariance`](@ref), then kicks every alive
+macroparticle with the gradient of one Hamiltonian: Bassetti–Erskine
+([`gaussian_beam_field`](@ref)) transversely, and the longitudinal kick from
+the potential [`gaussian_beam_potential`](@ref) referenced to the pipe wall.
+It is collective, so it runs only in serial `track!`/`linepass!` on an
+`N x 6` matrix; see the [space-charge convention](@ref conventions).
+
+```julia
+beam = Beam(kinetic = 400e6, mass = TrackPad.M_PROTON)
+sc = SpaceCharge25D(2.0, 2e11; pipe_radius = 0.04)   # one kick per 2 m, 2e11 protons
+ring = Lattice(AbstractElement[cell..., sc]; periodic = true)
+track!(coords, ring, beam; nturns = 1000)
+```
+
+For transfer maps, freeze the bunch moments. `freeze_space_charge(lat, coords,
+beam)` tracks the bunch through one pass and replaces each `SpaceCharge25D` with
+a single-particle `FrozenSpaceCharge25D` built from the bunch arriving there.
+That element tracks exactly like the collective one, and `transfer_map`,
+`tpsa_map` (elliptical beams included) and Enzyme all accept it:
+
+```julia
+flat = freeze_space_charge(ring, coords, beam)
+M = transfer_map(flat, beam; reference = orbit)            # 6x6, finite differences
+T = tpsa_map(flat, beam; order = 2, closed_orbit = orbit)  # Taylor map
+```
+
+Enzyme can also differentiate the collective `track!` directly. That
+derivative includes the coupling of every particle to the others through the
+bunch moments, so it is a 6N x 6N Jacobian rather than a per-particle map.
+
+```@docs
+SpaceCharge25D
+FrozenSpaceCharge25D
+freeze_space_charge
+gaussian_beam_potential
+```
+
 ## Geometric / Reference Elements
 
 ```@docs

@@ -161,7 +161,7 @@ println(count(==(0), lost), " / $N particles survived")
 Lost particles are written back as `NaN` and skipped by the remaining elements
 and turns; the `lost` vector is optional. `threaded=true` splits the bunch into
 one contiguous chunk per Julia thread and gives bit-identical results, but
-collective elements (longitudinal wakes) need the whole bunch and are serial
+collective elements (longitudinal wakes, `SpaceCharge25D`) need the whole bunch and are serial
 only. `track(coords, ...)` without the `!` tracks a copy and leaves the input
 alone.
 

@@ -327,12 +327,55 @@ model-specific normalization audit:
 - the linearized drift `drift6(r, L, beti, Val(false))`, which deliberately uses
   the ultrarelativistic ``p\simeq1+\delta_E`` Hamiltonian;
 - the Brown/SOLEIL/THOMX bend fringe-field models; and
-- synchrotron-radiation and other collective kicks (longitudinal wakes follow
+- synchrotron-radiation and other collective kicks (longitudinal wakes and `SpaceCharge25D` follow
   the normative convention below).
 
 Do not infer finite-energy validity solely from historical JuTrack parity.
 JuTrack comparisons are exact only in the shared ultrarelativistic limit when
 the reference implementation mixes ``\delta_P`` and ``\delta_E`` conventions.
+
+### 2.5-D space charge
+
+`SpaceCharge25D` integrates the self-field of a Gaussian bunch over `ds`
+metres of machine in one thin kick. The rms moments are taken from the alive
+macroparticles with `|z| <= zcut`, each carrying `num_particle / n_total`
+real particles, so losses reduce the charge. Hats are coordinates relative to
+the centroid of that sample. The kick derives from
+
+```math
+H = K\,ρ(\hat z)\,[φ(\hat x,\hat y) + g],\qquad
+K = \frac{N_{\rm in}\, r_0\, ds}{β_0^3 γ_0^3},\qquad
+g = γ_{\rm E} - \ln 2 + 2\ln\frac{b}{\bar σ},\quad \bar σ = \frac{σ_x+σ_y}{2},
+```
+
+```math
+Δp_x = Kρ E_x,\qquad Δp_y = Kρ E_y,\qquad Δδ_E = -Kρ'(\hat z)\,(φ + g),
+```
+
+with ``ρ`` the unit-normalized Gaussian density in ``z``, ``(E_x, E_y)`` the
+`gaussian_beam_field` and ``φ`` its potential (`gaussian_beam_potential`,
+``φ(0,0) = 0``). ``r_0`` is the classical radius of the beam species (``∝ q^2``),
+so the kick defocuses for either charge sign. One factor ``1/β_0`` of ``K``
+converts the time-like ``z`` into the line density per metre,
+``λ(s) = N ρ(z)/β_0`` with ``s = β_0 z``. In the linear limit
+``Δp_x/\hat x = 2 r_0 λ\, ds / (β_0^2 γ_0^3 σ_x(σ_x+σ_y))``, Laslett's gradient.
+On axis, ``Δδ_E = -r_0 g\, ds\, (∂λ/∂s)/(β_0 γ_0^3)``: the longitudinal
+space-charge field of a Gaussian beam in a pipe of radius ``b``, with on-axis
+geometry factor ``g``. The constant ``g`` makes the potential vanish on the
+wall: it is the line-charge far field ``φ ≈ -2\ln r + \ln 2 + 2\ln\bar σ - γ_{\rm E}``
+evaluated at ``r = b``.
+
+Because all three kicks are derivatives of one ``H`` with the moments frozen,
+the kick is symplectic. The only mismatch is the quadrature error of ``φ``
+(64-node Gauss–Legendre on Qiang's integral, below ``10^{-8}`` relative within
+10 ``σ_{\max}`` up to aspect ratio 10). The moments are re-measured at every
+kick, so the map over many kicks is self-consistent rather than symplectic.
+`FrozenSpaceCharge25D` (built by `freeze_space_charge`) is that kick with the
+moments fixed. It is a single-particle element with a symplectic transfer map.
+Its TPSA method takes the field from the same quadrature as ``φ`` (an exact
+gradient), because PolySeries has no Faddeeva function of a series. The
+scalar path uses Bassetti–Erskine, and the two agree to the quadrature
+accuracy.
 
 ### Longitudinal wake convolution
 

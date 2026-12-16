@@ -4,7 +4,7 @@ export Marker, Patch, Drift, Quadrupole, Sextupole, Octupole, SBend, RFCavity, T
 export ExactSBend
 export DriftSC, QuadrupoleSC, SextupoleSC, OctupoleSC, SBendSC
 export RBend, RBendSC, ERBend, LBend
-export SpaceCharge, Translation, YRotation
+export SpaceCharge, SpaceCharge25D, FrozenSpaceCharge25D, Translation, YRotation
 export HKicker, VKicker
 export Wiggler, CrabCavity, AccelCavity, LongitudinalRFMap
 export LorentzBoost, InvLorentzBoost
@@ -25,3 +25,4 @@ include("elements/corrector.jl")
 include("elements/wiggler.jl")
 include("elements/beambeam.jl")
 include("elements/SCelements.jl")
+include("elements/sc_25D_sympl.jl")

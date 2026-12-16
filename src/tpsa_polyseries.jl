@@ -65,6 +65,20 @@ function pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,CTPS{T}}, beti::T) 
     return SVector{6,CTPS{T}}(x, px, y, py, r[5], r[6])
 end
 
+# ── FrozenSpaceCharge25D ──
+# Same Hamiltonian as the scalar kick, but the field comes from Qiang's integral
+# (exact gradient of the same quadrature as the potential) instead of
+# Bassetti-Erskine, so elliptical beams have a Taylor map too. The collective
+# SpaceCharge25D has no TPSA map (its base pass! throws); freeze it first.
+
+function pass!(elem::FrozenSpaceCharge25D{T,N}, r::SVector{6,CTPS{T}}, beti::T) where {T,N}
+    xh = r[1] - elem.xc
+    yh = r[3] - elem.yc
+    zh = r[5] - elem.zc
+    Ex, Ey, phi = _gl_beam_field_potential(xh, yh, elem.sigx, elem.sigy)
+    return _sc25d_apply(r, elem, Ex, Ey, phi + elem.g, zh)
+end
+
 # ── LongitudinalRLCWake / LongitudinalWake ──
 # Collective elements: the wake potential is the convolution of the wake Green
 # function with the histogram of r[5] over all macroparticles. A single TPSA
