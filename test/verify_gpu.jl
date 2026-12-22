@@ -189,6 +189,48 @@ end
     @test isapprox(actual, expected; rtol=2e-13, atol=2e-14)
 end
 
+# Every method reachable from the packed kernel's element dispatch, following the
+# calls left after inlining. Returns the TrackPad methods that can call themselves.
+function recursive_kernel_methods(::Type{T}) where T
+    children = Dict{Core.MethodInstance,Vector{Core.MethodInstance}}()
+    function visit(mi)
+        haskey(children, mi) && return
+        callees = children[mi] = Core.MethodInstance[]
+        for (code, _) in Base.code_typed_by_type(mi.specTypes), stmt in code.code
+            call = Meta.isexpr(stmt, :(=)) ? stmt.args[2] : stmt
+            Meta.isexpr(call, :invoke) || continue
+            target = call.args[1]
+            target isa Core.CodeInstance && (target = target.def)
+            target isa Core.MethodInstance && target.def.module === TrackPad &&
+                push!(callees, target)
+        end
+        foreach(visit, callees)
+    end
+    argtypes = Tuple{typeof(TrackPad._gpu_apply_elem),T,T,T,T,T,T,
+                     Vector{Int32},Matrix{T},Matrix{Int32},Int32,T}
+    root = Base.method_instance(TrackPad._gpu_apply_elem, Base.tuple_type_tail(argtypes))
+    visit(root)
+    function reaches(from, goal, seen=Set{Core.MethodInstance}())
+        any(children[from]) do next
+            next === goal && return true
+            next in seen && return false
+            push!(seen, next)
+            reaches(next, goal, seen)
+        end
+    end
+    return [mi.def.name for mi in keys(children) if reaches(mi, mi)], length(children)
+end
+
+# With recursion in a kernel NVIDIA's compiler under-reports the stack it needs,
+# and a Float64 run on CUDA dies with ERROR_ILLEGAL_ADDRESS.
+@testset "No recursion in the packed GPU kernel" begin
+    for T in (Float32, Float64)
+        recursive, visited = recursive_kernel_methods(T)
+        @test visited > 1
+        @test isempty(recursive)
+    end
+end
+
 @testset "Unsupported GPU elements are rejected" begin
     beam = Beam(3e9)
     @test_throws ArgumentError GPULattice(Lattice([Wiggler(0.4; lw=0.1, Bmax=0.2)]), beam)
