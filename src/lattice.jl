@@ -476,7 +476,6 @@ get_length(elem::DriftSC) = elem.L
 get_length(elem::QuadrupoleSC) = elem.L
 get_length(elem::SextupoleSC) = elem.L
 get_length(elem::OctupoleSC) = elem.L
-get_length(elem::SpaceCharge) = elem.L
 get_length(elem::SpaceCharge25D) = zero(Float64)
 get_length(elem::FrozenSpaceCharge25D{T}) where T = zero(T)
 get_length(elem::Translation) = elem.L
@@ -885,7 +884,7 @@ macroparticles:
 
 Here `qhat = beam.charge` is the signed reference-particle charge in elementary
 charge units, `Qmacro` is the signed source-macroparticle charge in C, and
-`P0*c = beta0*(energy + mass)` is in eV. Since a V/C Green function multiplied
+`P0*c = beta0*E0` ([`p0c`](@ref), with `E0` the total energy) is in eV. Since a V/C Green function multiplied
 by `Qmacro` gives volts, multiplication by `qhat` gives the test particle's
 energy change in eV. For a bunch made of the reference species,
 `bunch_charge` and `beam.charge` have the same sign, giving a positive scale

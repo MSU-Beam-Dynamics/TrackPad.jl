@@ -32,6 +32,10 @@ for anyone who used the repository directly.
 
 ### Breaking
 
+- **`SpaceCharge` is removed.** It applied no kick, and it added its length to
+  the lattice without drifting over it. The `DriftSC`, `QuadrupoleSC`, ...
+  elements stay, but are now documented as what they are: ordinary magnets that
+  store space-charge parameters without using them.
 - **`Beam(energy)` takes the total energy.** The positional argument is now
   `E0` in eV — what MAD-X `ENERGY` and PALS `E_tot_ref` mean — instead of the
   kinetic energy inherited from JuTrack. `Beam(kinetic=K, mass=m)` and
@@ -244,6 +248,17 @@ for anyone who used the repository directly.
 
 ### Fixed
 
+- **Metal tracking works again.** Since the beam-beam element joined the packed
+  kernel, the kernel contained `Float64` arithmetic (a coefficient table, and
+  Base's `ComplexF32` division), which Metal refuses, so no lattice could be
+  tracked on an Apple GPU. The field is now evaluated entirely in the working
+  precision; `Float64` results are bit-for-bit unchanged. The new `test/metal`
+  environment, run in CI, compiles the kernels for Metal without Apple hardware.
+- The first `twiss` of a ring containing an `SBend` compiled for more than a
+  minute after the curved-frame multipoles were introduced. The bend kernels are
+  now called rather than inlined for series coordinates.
+- `test/verify_examples.jl` read the gitignored `examples/Manifest.toml`, so the
+  suite failed on every fresh clone.
 - `Wiggler` maps propagate TPSA coordinates (`tpsa_map`, `method=:tpsa`
   optics). The planar-wiggler sinc expansion asked for a type-level
   `one(CTPS)`, which cannot exist; it now builds the unit from the coordinate.

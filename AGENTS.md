@@ -174,6 +174,9 @@ When adding an element:
 4. Implement `_gpu_apply_elem` behavior.
 5. Add CPU KernelAbstractions parity tests.
 6. Add CUDA/Metal hardware coverage if advertised.
+7. Keep every kernel free of `Float64` when `T == Float32`, constant tables
+   included (`T(table[n])` still loads a `Float64`). One use breaks Metal for
+   every lattice; `test/metal` checks it without Apple hardware.
 
 Do not claim AMD/ROCm support without an AMDGPU extension and hardware test.
 
@@ -199,6 +202,13 @@ CUDA acceptance:
 ```bash
 julia --project=test/cuda -e 'using Pkg; Pkg.instantiate()'
 julia --project=test/cuda test/cuda/runtests.jl
+```
+
+Metal acceptance (compiles anywhere, tracks on a Mac):
+
+```bash
+julia --project=test/metal -e 'using Pkg; Pkg.instantiate()'
+julia --project=test/metal test/metal/runtests.jl
 ```
 
 Documentation:

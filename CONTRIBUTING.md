@@ -27,7 +27,9 @@ Always go through `Pkg.test()` — it activates the test dependencies that
 `include("test/runtests.jl")` would not see. Individual files under `test/`
 are self-contained and can be run inside that environment with
 `julia --project=. test/verify_optics.jl` once the test dependencies are
-available. GPU hardware tests live in `test/cuda/` with their own environment.
+available. GPU tests live in `test/cuda/` (needs NVIDIA hardware) and `test/metal/`, each with
+its own environment. `test/metal` compiles the kernels on any machine, so run it after
+touching anything `src/gpu.jl` calls; on a Mac it also tracks on the GPU.
 
 The suite is the specification. A physics change is not done until a test
 pins the new behaviour against an independent reference — an analytic result,

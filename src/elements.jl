@@ -4,7 +4,7 @@ export Marker, Patch, Drift, Quadrupole, Sextupole, Octupole, SBend, RFCavity, T
 export ExactSBend
 export DriftSC, QuadrupoleSC, SextupoleSC, OctupoleSC, SBendSC
 export RBend, RBendSC, ERBend, LBend
-export SpaceCharge, SpaceCharge25D, FrozenSpaceCharge25D, Translation, YRotation
+export SpaceCharge25D, FrozenSpaceCharge25D, Translation, YRotation
 export HKicker, VKicker
 export Wiggler, CrabCavity, AccelCavity, LongitudinalRFMap
 export LorentzBoost, InvLorentzBoost

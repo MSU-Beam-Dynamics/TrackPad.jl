@@ -1,0 +1,18 @@
+[deps]
+GPUCompiler = "61eb1bfa-7361-4325-ad38-22787b887f55"
+Metal = "dde4c033-4e86-420c-a63e-0dd931031962"
+PolySeries = "6f3fcde8-8165-4326-91a7-f7698485e8a3"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+TrackPad = "e7bec244-bd43-46ed-8fec-7dc091d24617"
+
+[sources]
+PolySeries = {rev = "main", url = "https://github.com/MSU-Beam-Dynamics/PolySeries.jl"}
+TrackPad = {path = "../.."}
+
+[compat]
+GPUCompiler = "1"
+Metal = "1"
+PolySeries = "0.1"
+StaticArrays = "1.9"
+julia = "1.12"
