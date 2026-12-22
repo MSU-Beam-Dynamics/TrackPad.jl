@@ -376,3 +376,19 @@ end
     @test bb.amplitude < 0                      # e⁻ on e⁺: focusing
     @test abs(bb.amplitude) < 1e-6              # not the raw particle count
 end
+
+@testset "Float32 field stays in Float32 and matches Float64" begin
+    # Metal rejects a kernel that touches any Float64; test/metal compiles the
+    # real kernel, this pins the table that caused it and the accuracy.
+    @test eltype(TrackPad._faddeeva_table(Float32)) === Float32
+    @test eltype(TrackPad._faddeeva_table(Float64)) === Float64
+    sy = 1.0e-3
+    for ratio in (1.0, 1.01, 1.5, 3.0, 10.0), a in (0.01, 0.5, 2.0, 8.0), th in (0.3, 0.8, 1.3), s in (1, -1)
+        sx = ratio * sy
+        x, y = a * sx * cos(th), s * a * sy * sin(th)
+        E = gaussian_beam_field(x, y, sx, sy)
+        F = gaussian_beam_field(Float32(x), Float32(y), Float32(sx), Float32(sy))
+        @test F isa Tuple{Float32,Float32}
+        @test hypot(F[1] - E[1], F[2] - E[2]) <= 2e-3 * hypot(E...)
+    end
+end

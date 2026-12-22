@@ -75,7 +75,7 @@ end
 # Every other element (Drift, Quadrupole, Sextupole, Octupole, ThinMultipole,
 # SBend, RFCavity, Solenoid, Corrector, the *SC variants, CrabCavity,
 # AccelCavity, LongitudinalRFMap, LorentzBoost/InvLorentzBoost, Marker, Patch,
-# Translation, YRotation, SpaceCharge, ...) has no CTPS-specific method: the
+# Translation, YRotation, ...) has no CTPS-specific method: the
 # core `pass!` implementations are written for any coordinate type and their
 # loss branches are guarded (`_check_pz2`, `_check_tiny`), so CTPS coordinates
 # flow through them unchanged. The same holds for `linepass`/`track`

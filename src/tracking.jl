@@ -787,14 +787,17 @@ Drift-Kick-Drift-Kick-Drift-Kick-Drift pattern per step.
     K1 = SL * T(KICK1)
     K2 = SL * T(KICK2)
     
+    # `_exact_kernel` calls the kernels for series coordinates instead of
+    # inlining seven of them per step: the curved-frame kick alone made the first
+    # `twiss` of a ring with an `SBend` compile for more than a minute.
     @inbounds for _ in 1:num_steps
-        r = drift6(r, L1, beti)
-        r = bndthinkick(r, polynom_a, polynom_b, K1, irho, max_order, beti)
-        r = drift6(r, L2, beti)
-        r = bndthinkick(r, polynom_a, polynom_b, K2, irho, max_order, beti)
-        r = drift6(r, L2, beti)
-        r = bndthinkick(r, polynom_a, polynom_b, K1, irho, max_order, beti)
-        r = drift6(r, L1, beti)
+        r = _exact_kernel(drift6, r, L1, beti)
+        r = _exact_kernel(bndthinkick, r, polynom_a, polynom_b, K1, irho, max_order, beti)
+        r = _exact_kernel(drift6, r, L2, beti)
+        r = _exact_kernel(bndthinkick, r, polynom_a, polynom_b, K2, irho, max_order, beti)
+        r = _exact_kernel(drift6, r, L2, beti)
+        r = _exact_kernel(bndthinkick, r, polynom_a, polynom_b, K1, irho, max_order, beti)
+        r = _exact_kernel(drift6, r, L1, beti)
     end
     
     return r
@@ -1575,7 +1578,7 @@ Exact bend body map (Forest 12.18).
     end
 end
 
-# The exact-bend kernels are `@inline` for `Real` coordinates, where that is
+# The bend kernels are `@inline` for `Real` coordinates, where that is
 # free. For series or dual coordinates every arithmetic operation is itself a
 # sizeable function, and inlining four bodies, two fringes and two wedges per
 # `pass!` produced a single function LLVM took 30 s to compile; through this
@@ -1984,14 +1987,6 @@ comparisons an aperture test needs are not defined.
 @inline aperture_lost(r::SVector{6,S}, rap, eap) where {S<:Real} =
     _apertures_active(rap, eap) && outside_aperture(r, rap, eap)
 @inline aperture_lost(::SVector{6}, _rap, _eap) = false
-
-
-
-function pass!(elem::SpaceCharge{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
-    # TrackPad's single-particle API has no bunch moments/current.
-    # Keep SPACECHARGE as a no-op here (JuTrack also gives zero kick at I=0).
-    return r
-end
 
 """
     _y_rotation(r, beti, angle) -> SVector{6}
@@ -2527,6 +2522,17 @@ end
 const _FADDEEVA_N = 48
 const _FADDEEVA_L = sqrt(_FADDEEVA_N / sqrt(2.0))
 const _FADDEEVA_A = _weideman_coefficients(_FADDEEVA_N)
+const _FADDEEVA_A32 = map(Float32, _FADDEEVA_A)
+
+# A GPU kernel must not touch a `Float64` in `Float32` arithmetic: Metal rejects
+# the whole kernel, for every lattice, if any branch of it does. Two things here
+# would. Converting the table entry by entry still loads `Float64`s, so each
+# precision has its own table; and Base divides `ComplexF32` through `Float64`,
+# so that division is written out. `test/metal` compiles the kernel to check.
+@inline _faddeeva_table(::Type{<:Real}) = _FADDEEVA_A
+@inline _faddeeva_table(::Type{Float32}) = _FADDEEVA_A32
+@inline _complex_div(a, b) = a / b
+@inline _complex_div(a, b::Complex{Float32}) = a * conj(b) * inv(abs2(b))
 
 """
     faddeeva_w(z::Complex) -> Complex
@@ -2545,15 +2551,16 @@ end
 
 @inline function _faddeeva_upper(z::Complex{T}) where {T<:Real}
     L = T(_FADDEEVA_L)
+    A = _faddeeva_table(T)
     iz = im * z
     d = L - iz
-    Z = (L + iz) / d
+    Z = _complex_div(L + iz, d)
     # p = sum_{n=1}^{N} a_n Z^(n-1), Horner from the highest degree.
-    p = Complex{T}(T(_FADDEEVA_A[_FADDEEVA_N]))
+    p = Complex{T}(T(A[_FADDEEVA_N]))
     @inbounds for n in (_FADDEEVA_N - 1):-1:1
-        p = p * Z + T(_FADDEEVA_A[n])
+        p = p * Z + T(A[n])
     end
-    return 2 * p / (d * d) + T(1 / sqrt(pi)) / d
+    return _complex_div(2 * p, d * d) + _complex_div(T(1 / sqrt(pi)), d)
 end
 
 """

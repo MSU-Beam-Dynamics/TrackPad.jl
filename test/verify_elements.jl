@@ -157,7 +157,6 @@ end
         _assert_parity("SBendSC", SBendSC(1.0, 0.0, 0.0, 0.0; a = 0.01, b = 0.02, num_int_steps = 10))
         _assert_parity("RBendSC", RBendSC(1.2, 0.0))
         _assert_parity("LBend", LBend(0.7, 0.0; K = 0.0))
-        _assert_parity("SpaceCharge", SpaceCharge(0.9; effective_len = 0.4, Nl = 11, Nm = 9, a = 0.015, b = 0.017))
 
         # JuTrack has a Float64 collective RLC pass, but its Beam-owned grid,
         # normalization, and longitudinal coordinate differ from TrackPad's.
@@ -574,4 +573,18 @@ end
     # electron defaults are unchanged (JuTrack parity above relies on this)
     wdef = Wiggler(1.2; lw = 0.2, Bmax = 0.8, Nsteps = 8)
     @test wdef.mass === M_ELECTRON && wdef.charge === -1.0
+end
+
+@testset "SC magnets apply no space charge" begin
+    # Documented behaviour: the `*SC` elements only store space-charge metadata.
+    # If one of them ever gains a kick, its docstring has to change with it.
+    beam = Beam(kinetic = 1.0e9, mass = M_PROTON)
+    r = SVector(1e-3, 2e-4, -7e-4, 1e-4, 2e-3, 3e-3)
+    go(e) = linepass(Lattice(AbstractElement[e]), r, beam)
+    @test go(DriftSC(1.0)) === go(Drift(1.0))
+    @test go(QuadrupoleSC(0.4; k1 = 1.2)) === go(Quadrupole(0.4, 1.2))
+    @test go(SextupoleSC(0.3; k2 = 2.0)) === go(Sextupole(0.3, 2.0))
+    @test go(OctupoleSC(0.3; k3 = 9.0)) === go(Octupole(0.3, 9.0))
+    @test go(SBendSC(1.0, 0.1, 0.02, 0.03)) === go(SBend(1.0, 0.1, 0.02, 0.03))
+    @test go(RBendSC(1.0, 0.1)) === go(RBend(1.0, 0.1))
 end

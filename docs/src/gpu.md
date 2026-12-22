@@ -340,6 +340,14 @@ julia --project=test/cuda -e 'using Pkg; Pkg.instantiate()'
 julia --project=test/cuda test/cuda/runtests.jl
 ```
 
+and the Metal one on a Mac (on other machines it only checks that the kernels
+compile for Metal):
+
+```bash
+julia --project=test/metal -e 'using Pkg; Pkg.instantiate()'
+julia --project=test/metal test/metal/runtests.jl
+```
+
 ---
 
 ## Precision Notes

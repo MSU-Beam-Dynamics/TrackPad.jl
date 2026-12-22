@@ -2,6 +2,9 @@
     DriftSC{T, N}
 
 Canonical drift element with space-charge metadata.
+
+No space-charge kick is applied: it tracks like [`Drift`](@ref), and `a`, `b`, `Nl`, `Nm`
+and `Nsteps` are only stored.
 """
 struct DriftSC{T, N} <: AbstractDrift
     name::N
@@ -47,6 +50,10 @@ end
     QuadrupoleSC{T, N}
 
 Canonical quadrupole element with space-charge metadata.
+
+No space-charge kick is applied: it tracks like [`Quadrupole`](@ref), and `a`, `b`, `Nl`, `Nm`
+and `Nsteps` are only stored. The multipole fringe flags (`fringe_entrance`,
+`fringe_exit`) are stored but ignored too.
 """
 struct QuadrupoleSC{T, N} <: AbstractMagnet
     name::N
@@ -112,6 +119,10 @@ end
     SextupoleSC{T, N}
 
 Canonical sextupole element with space-charge metadata.
+
+No space-charge kick is applied: it tracks like [`Sextupole`](@ref), and `a`, `b`, `Nl`, `Nm`
+and `Nsteps` are only stored. The multipole fringe flags (`fringe_entrance`,
+`fringe_exit`) are stored but ignored too.
 """
 struct SextupoleSC{T, N} <: AbstractMagnet
     name::N
@@ -177,6 +188,10 @@ end
     OctupoleSC{T, N}
 
 Canonical octupole element with space-charge metadata.
+
+No space-charge kick is applied: it tracks like [`Octupole`](@ref), and `a`, `b`, `Nl`, `Nm`
+and `Nsteps` are only stored. The multipole fringe flags (`fringe_entrance`,
+`fringe_exit`) are stored but ignored too.
 """
 struct OctupoleSC{T, N} <: AbstractMagnet
     name::N
@@ -242,6 +257,10 @@ end
     SBendSC{T, N}
 
 Canonical sector bend with space-charge metadata.
+
+No space-charge kick is applied: it tracks like [`SBend`](@ref), and `a`, `b`, `Nl`, `Nm`
+and `Nsteps` are only stored. The multipole fringe flags
+(`fringe_quad_entrance`, `fringe_quad_exit`) are stored but ignored too.
 """
 struct SBendSC{T, N} <: AbstractMagnet
     name::N
@@ -329,7 +348,8 @@ end
 """
     RBendSC(L, angle; kwargs...)
 
-Rectangular bend with space-charge metadata (sets `e1=e2=angle/2`).
+Rectangular bend with space-charge metadata (sets `e1=e2=angle/2`). No
+space-charge kick is applied; see [`SBendSC`](@ref).
 """
 RBendSC(L, angle; kwargs...) = SBendSC(L, angle, angle / 2, angle / 2; kwargs...)
 
@@ -388,32 +408,6 @@ function Adapt.adapt_structure(to, x::LBend)
           fint1=adapt(to, x.fint1), fint2=adapt(to, x.fint2), full_gap=adapt(to, x.full_gap),
           rad=x.rad, t1=adapt(to, x.t1), t2=adapt(to, x.t2), r1=adapt(to, x.r1), r2=adapt(to, x.r2),
           r_apertures=adapt(to, x.r_apertures), e_apertures=adapt(to, x.e_apertures))
-end
-
-"""
-    SpaceCharge{T, N}
-
-Integrated spectral space-charge element metadata.
-"""
-struct SpaceCharge{T, N} <: AbstractElement
-    name::N
-    L::T
-    effective_len::T
-    Nl::Int
-    Nm::Int
-    a::T
-    b::T
-end
-
-function SpaceCharge(L;
-                     name::Union{Symbol, String} = :SPACECHARGE,
-                     effective_len = 0.0, Nl::Int = 10, Nm::Int = 10, a = 1.0, b = 1.0)
-    T = _promote_element_type(L, effective_len, a, b)
-    SpaceCharge{T, Symbol}(Symbol(name), T(L), T(effective_len), Nl, Nm, T(a), T(b))
-end
-
-function Adapt.adapt_structure(to, x::SpaceCharge)
-    SpaceCharge(adapt(to, x.L); name=x.name, effective_len=adapt(to, x.effective_len), Nl=x.Nl, Nm=x.Nm, a=adapt(to, x.a), b=adapt(to, x.b))
 end
 
 """

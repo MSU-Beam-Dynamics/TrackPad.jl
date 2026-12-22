@@ -246,11 +246,12 @@ LongitudinalRFMap
 
 ## Space-Charge Elements
 
-SC-enabled variants mirror their regular counterparts and accept extra aperture
-and mesh parameters `a`, `b` [m] and `Nl`, `Nm`, `Nsteps`.
+!!! warning "These elements apply no space charge"
+    They track like their regular counterparts. The extra parameters `a`, `b` [m]
+    and `Nl`, `Nm`, `Nsteps` are stored for lattices written for JuTrack, but no
+    space-charge kick is computed from them.
 
 ```@docs
-SpaceCharge
 DriftSC
 QuadrupoleSC
 SextupoleSC

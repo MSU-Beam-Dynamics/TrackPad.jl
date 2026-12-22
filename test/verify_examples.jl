@@ -76,10 +76,11 @@ using .TrackPadExamples
 end
 
 @testset "Concise example fixtures" begin
-    manifest = read(joinpath(EXAMPLES_DIR, "Manifest.toml"), String)
-    trackpad_entry = match(r"\[\[deps\.TrackPad\]\][\s\S]*?(?=\n\[\[|\z)", manifest)
-    @test !isnothing(trackpad_entry)
-    isnothing(trackpad_entry) || @test occursin("\"Random\"", trackpad_entry.match)
+    # The examples environment must run against this checkout. Read the tracked
+    # Project.toml: Manifest.toml is gitignored, so a fresh clone has none.
+    project = Base.parsed_toml(joinpath(EXAMPLES_DIR, "Project.toml"))
+    @test project["sources"]["TrackPad"]["path"] == ".."
+    @test issubset(("TrackPad", "PolySeries", "Random", "StaticArrays"), keys(project["deps"]))
 
     beam = default_beam()
     ring = fodo_ring()

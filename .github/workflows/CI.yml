@@ -26,3 +26,16 @@ jobs:
       - uses: julia-actions/julia-runtest@v1
         env:
           JULIA_NUM_THREADS: 4
+  # Metal has no Float64, and one Float64 in any branch of the packed kernel
+  # breaks it for every lattice. This compiles the kernels; it needs no GPU.
+  metal-compile:
+    name: Metal kernel compilation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+      - uses: julia-actions/cache@v2
+      - run: julia --project=test/metal -e 'using Pkg; Pkg.instantiate()'
+      - run: julia --project=test/metal test/metal/runtests.jl

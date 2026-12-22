@@ -487,7 +487,8 @@ Which one a reference code corresponds to:
 | Code / model | TrackPad equivalent |
 |---|---|
 | pyAT `BndMPoleSymplectic4Pass` | `SBend` (bit-for-bit for a bend with no gradient) |
-| PTC `exact=true`, MAD-X `SBEND` (twiss), pyAT `ExactSectorBendPass` | `ExactSBend` |
+| PTC `exact=true`, MAD-X `SBEND` (twiss) | `ExactSBend` |
+| pyAT `ExactSectorBendPass` | `ExactSBend` (for a bend with no gradient) |
 | Xsuite `Bend` with `edge_*_model='full'` | `ExactSBend` |
 | Xsuite `Bend` with `edge_*_model='linear'` (its default) | `ExactSBend(...; fringe_bend_entrance=0, fringe_bend_exit=0)` |
 
@@ -538,13 +539,15 @@ chromatic and geometric effect, and it is **large in compact machines**. On a
 |---|---|---|
 | straight multipoles, expanded body (AT, JuTrack, PTC `exact=false`) | −4.7254 | −5.2656 |
 | `SBend` | −2.3298 | −4.7268 |
-| `ExactSBend` = PTC `exact=true` = MAD-X | −1.4737 | −4.5504 |
+| straight multipoles, exact body with fringe (pyAT `ExactSectorBendPass`) | −3.869 | −5.089 |
+| `ExactSBend` = PTC `exact=true` = MAD-X = Xsuite `edge_*_model='full'` | −1.4737 | −4.5504 |
+| `ExactSBend`, no dipole fringe = Xsuite `edge_*_model='linear'` | −1.4737 | −4.1878 |
 
 The error falls off with the curvature — 26 % at ``\rho=23`` m, 5.7 % at 46 m,
 0.3 % at 183 m — so it is invisible in a storage ring and decisive in a
 booster, a medical synchrotron or an FFA. Scaling the straight kick by
-``(1+hx)`` is *not* a shortcut to this: that potential is not a solution of the
-equation above, and the resulting kick is not even symplectic.
+``(1+hx)`` is *not* a shortcut to this: the result is not the gradient of any
+potential, so it is not even symplectic.
 `test/verify_curved_multipole.jl` pins the field equation, the closed form and
 the MAD-X/PTC numbers.
 

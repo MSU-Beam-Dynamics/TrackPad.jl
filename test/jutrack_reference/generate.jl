@@ -80,7 +80,6 @@ element_cases = Pair{String,Any}[
     "SBendSC"                                => JuTrack.SBEND_SC(len = 1.0, angle = 0.0, e1 = 0.0, e2 = 0.0, a = 0.01, b = 0.02),
     "RBendSC"                                => JuTrack.RBEND_SC(len = 1.2, angle = 0.0),
     "LBend"                                  => JuTrack.LBEND(len = 0.7, angle = 0.0, K = 0.0),
-    "SpaceCharge"                            => JuTrack.SPACECHARGE(len = 0.9, effective_len = 0.4, Nl = 11, Nm = 9, a = 0.015, b = 0.017),
     "LongitudinalRLCWake"                    => JuTrack.LongitudinalRLCWake(freq = 1.0e9, Rshunt = 0.0, Q0 = 1.2),
 ]
 for (name, jt) in element_cases
