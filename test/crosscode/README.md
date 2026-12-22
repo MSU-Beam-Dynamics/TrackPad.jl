@@ -17,6 +17,7 @@ rather than editing the reference numbers.
 | `run_xsuite.py` | Xsuite 0.114 (`Bend` rot-kick-rot, edges `linear` or `full`) | Q, ξ, ξ₂, αc, I1–I5, ∂Q/∂J |
 | `run_at.py` | pyAT (`BndMPoleSymplectic4Pass`, `ExactSectorBendPass`) | Q, ξ, ξ₂, I1–I5 |
 | `run_combined_function.py` | MAD-X and PTC, `exact` on and off | Q, ξ, αc, βx, Dx of a **combined-function** ring |
+| `run_space_charge.py` | Xsuite 0.122 `SpaceChargeBiGaussian` | transverse space-charge kick (`test/verify_space_charge.jl`) |
 
 The bend-model correspondence (which TrackPad element matches which code) is
 documented in `docs/src/conventions.md`, "Bend models and what other codes

@@ -233,4 +233,9 @@ end
     fd = (track(line, Xp, proton) - track(line, Xm, proton)) / 2hx
     @test norm(dc - fd) <= 1e-6 * norm(fd)
     @test abs(dc[6, 2]) > 0      # coupling to another particle through the moments
+
+    # Batched derivatives track every row on its own: no bunch, no collective kick.
+    @test_throws ArgumentError batch_jacobian!(zeros(300, 6, 6), X, GPULattice(line, proton; dtype=Float64))
+    Jb = batch_jacobian!(zeros(1, 6, 6), Matrix(collect(orb)'), GPULattice(flat, proton; dtype=Float64))
+    @test Jb[1, :, :] ≈ J rtol = 1e-10
 end

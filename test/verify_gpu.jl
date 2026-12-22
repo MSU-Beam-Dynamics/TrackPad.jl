@@ -46,6 +46,7 @@ function supported_gpu_elements(::Type{T}, energy::T) where T
         Corrector(T(0.12), T(2e-5), T(-3e-5)),
         Solenoid(T(0.18), T(0.25)),
         ThinMultipole(zero(T), z4, T[0, 0.02, -0.03, 0.01]; max_order=3),
+        FrozenSpaceCharge25D(T(1e-8), T(4e-4), T(2e-4), T(0.1); sigxy=T(3e-8), xc=T(1e-5), g=T(7)),
     ]
 end
 

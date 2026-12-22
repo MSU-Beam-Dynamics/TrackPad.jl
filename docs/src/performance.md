@@ -35,6 +35,15 @@ within a few percent.
 as they were at the loss); `cpu_batch_linepass!` writes `NaN`. See
 [Loss Convention](@ref loss_convention).
 
+## Space charge
+
+A [`SpaceCharge25D`](@ref) kick costs about 190 ns per particle, or 51 ns on 4
+threads: roughly one default quadrupole. The field and the potential come from one
+40-node sum whose covariance-dependent factors are tabulated once per kick.
+Measuring the bunch adds about 2 ns per particle. Threaded tracking synchronises
+at every kick, and gives the same result as serial tracking to the last bit
+whatever the number of threads.
+
 ## Integration steps
 
 Thick magnets are sliced for the 4th-order Yoshida integrator, and cost is

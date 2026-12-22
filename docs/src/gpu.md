@@ -380,6 +380,21 @@ lost = vec(any(x -> !isfinite(x), Array(coords); dims = 2))
 
 ---
 
+### Space Charge
+
+A [`SpaceCharge25D`](@ref) kick depends on the whole bunch. The kernel stops in
+front of it, two reductions on the device give the bunch moments, and the next
+stretch of the lattice starts with the kick they define. Coordinates stay on the
+device; only a few kilobytes of parameters are uploaded per kick. The extra cost
+is one kernel launch and two reductions per kick, so use bunches large enough to
+fill the GPU. The kick is stored in the `GPULattice` while tracking: one
+`GPULattice` cannot track two bunches at the same time.
+
+This path is tested on the host and on emulated device arrays, and compiled for
+Metal and CUDA; `test/metal` and `test/cuda` compare it with the CPU on hardware.
+
+---
+
 ## Performance Tips
 
 ### A100 Benchmark
@@ -433,10 +448,11 @@ than peak dedicated-node results.
 
 | Feature | Status |
 |---------|--------|
-| Supported elements | `Marker`, `Patch`, `Drift`, `Quadrupole`, `Sextupole`, `Octupole`, `SBend`, `RFCavity`, `Corrector`, `Solenoid`, `ThinMultipole`, `StrongThinGaussianBeam` |
+| Supported elements | `Marker`, `Patch`, `Drift`, `Quadrupole`, `Sextupole`, `Octupole`, `SBend`, `RFCavity`, `Corrector`, `Solenoid`, `ThinMultipole`, `StrongThinGaussianBeam`, `SpaceCharge25D`, `FrozenSpaceCharge25D` |
 | `ExactSBend` / `LBend` on GPU | Rejected with `ArgumentError` |
 | TPSA power-series tracking on GPU | Not yet implemented |
-| Space charge / `BeamBeam` / `Wake` / `Wiggler` | Rejected with `ArgumentError` |
+| `StrongGaussianBeam` / wakes / `Wiggler` / `*SC` magnets | Rejected with `ArgumentError` |
+| `SpaceCharge25D` | `track!` of a bunch only; rejected by `ParamSweepLattice` and `batch_jacobian!`, which accept `FrozenSpaceCharge25D` |
 | Misalignment, aperture, radiation, unsupported fringe settings | Rejected when nonzero |
 | `Float64` on Metal | Not supported (Apple GPU constraint) |
 | Exact nested-Enzyme CUDA Hessians | Blocked by the current Enzyme/LLVM toolchain; centered differences of Enzyme Jacobians are used |

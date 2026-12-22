@@ -102,6 +102,10 @@ not depend on which other packages are loaded.
   kick in directly constructed cavities.
 - RF kicks are normalized by `P0*c = beta0*E0`, computed from the total energy and
   `beta`; do not restore JuTrack's `K0*beta0^2` approximation.
+- `SpaceCharge25D` measures the bunch, then tracks a `FrozenSpaceCharge25D`.
+  Field and potential come from one quadrature sum (`_sc_field_potential`): do not
+  replace either by a separate formula, or the kick stops being a gradient. The
+  moment sums run over fixed blocks so that threaded equals serial to the bit.
 - Unsupported GPU elements/settings must throw during `GPULattice`
   construction. Never substitute a drift or marker silently.
 - PALS `Patch` is a physical reference-frame transformation. Consumer adapters

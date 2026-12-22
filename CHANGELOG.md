@@ -9,18 +9,19 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 ### Added
 
 - **`SpaceCharge25D`**: thin, self-consistent 2.5-D symplectic space-charge
-  kick of a Gaussian bunch (J. Qiang, LBNL-2001674), for serial
-  `track!`/`linepass!` on CPU. Bunch moments come from `beam_covariance` at
-  every pass. The transverse kick reuses `gaussian_beam_field`
-  (Bassetti–Erskine), and the longitudinal kick uses the potential of the same
-  field, referenced to a `pipe_radius`. Single-particle tracking, optics,
-  `threaded=true` and `GPULattice` reject it. See the conventions page.
+  kick of a Gaussian bunch (J. Qiang, LBNL-2001674). The centroid, the transverse
+  covariance (so a tilted beam too) and the length of the bunch are measured at
+  every pass; the transverse and longitudinal kicks are the gradient of one
+  Hamiltonian, referenced to a `pipe_radius`. Particles outside the pipe are not
+  sources. Works in serial, threaded (bit-for-bit the same) and `GPULattice`
+  tracking. Single-particle tracking and optics reject it. See the conventions
+  page, also for the assumptions of the model.
 - **`FrozenSpaceCharge25D` and `freeze_space_charge`**: the space-charge kick
   with the bunch moments held fixed, as a single-particle element with a
   symplectic transfer map. `freeze_space_charge(lat, coords, beam)` freezes
   every `SpaceCharge25D` of a line on the bunch arriving there; the frozen line
-  tracks that bunch bit for bit like the collective one. `transfer_map`,
-  `tpsa_map` (elliptical beams too) and Enzyme accept it.
+  tracks that bunch bit for bit like the collective one. `twiss`, `transfer_map`,
+  `tpsa_map`, Enzyme and `GPULattice` accept it.
 - **`gaussian_beam_potential(x, y, σx, σy)`**: the potential of
   `gaussian_beam_field` (`E = -∇φ`, `φ(0,0) = 0`).
 

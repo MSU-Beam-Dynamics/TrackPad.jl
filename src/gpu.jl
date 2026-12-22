@@ -64,6 +64,7 @@ const GPU_SOL    = Int32(9)
 const GPU_THIN   = Int32(10)
 const GPU_PATCH  = Int32(11)
 const GPU_BEAMBEAM = Int32(12)   # StrongThinGaussianBeam
+const GPU_SC25D  = Int32(13)     # FrozenSpaceCharge25D, SpaceCharge25D
 
 # ============================================================
 # Parameter layout
@@ -94,17 +95,35 @@ const GPU_BEAMBEAM = Int32(12)   # StrongThinGaussianBeam
 #              [5]=x_pitch   [6]=y_pitch   [7]=tilt  [8]=t_offset
 #   BEAMBEAM:  [2]=amplitude [3]=rmssizex  [4]=rmssizey
 #              [5]=xoffset   [6]=yoffset   (thin kick; L = 0)
+#   SC25D:     [2]=K  [3]=xc  [4]=yc  [5]=zc  [6]=sigz  [7]=g   (thin kick)
+#              The quadrature table fills extra columns of fparams behind the
+#              n_elems element columns, four nodes (w, Axx, Axy, Ayy) in each.
 #
 # Int param slots:
-#   [1] = num_int_steps
+#   [1] = num_int_steps; for SC25D, the first column of its table
 #   [2] = (reserved / max_order — not used in kernel; always 3 hardcoded)
 #
 const N_GPU_FPARAMS = Int32(18)
 const N_GPU_IPARAMS = Int32(2)
+const SC_NODES_PER_COLUMN = 4
+const SC_TABLE_COLUMNS = cld(_SC_NODES, SC_NODES_PER_COLUMN)
 
 # ============================================================
 # GPULattice  —  flat-array representation of a Lattice
 # ============================================================
+
+# A `SpaceCharge25D` of a packed lattice, with what its kick needs of the beam.
+struct _PackedSpaceCharge
+    index::Int                      # element (column of fparams)
+    table::Int                      # first column of its quadrature table
+    element::SpaceCharge25D
+    strength::Float64               # `_sc25d_strength`
+end
+
+# Wrapped, so that Adapt leaves the vector on the host.
+struct _HostList
+    items::Vector{_PackedSpaceCharge}
+end
 
 """
     GPULattice{T, VI, MF, MI}
@@ -117,7 +136,9 @@ Lattice encoded as plain arrays for GPU kernel consumption.
 - `MI` : int matrix type (`Matrix{Int32}`, …)
 
 The source lattice's open/periodic boundary is retained for multi-pass
-validation.
+validation. `collective` lists the lattice's [`SpaceCharge25D`](@ref) elements,
+which stay on the host: tracking measures the bunch at each and writes its kick
+into `fparams`.
 
 Construct with [`gpu_adapt`](@ref) or `GPULattice(lat, beam; dtype=Float32)`.
 """
@@ -131,9 +152,22 @@ struct GPULattice{T,
     n_elems    :: Int32
     beti       :: T           # 1/β from Beam
     periodic   :: Bool
+    collective :: _HostList
 end
 
-Adapt.@adapt_structure GPULattice
+GPULattice(elem_types, fparams, iparams, n_elems, beti, periodic) =
+    GPULattice(elem_types, fparams, iparams, n_elems, beti, periodic,
+               _HostList(_PackedSpaceCharge[]))
+
+# The columns of a space-charge kick are rewritten while tracking, so an adapted
+# lattice must not share them with its source (adapting to the same kind of array
+# copies nothing).
+function Adapt.adapt_structure(to, gl::GPULattice)
+    fparams = adapt(to, gl.fparams)
+    fparams === gl.fparams && !isempty(gl.collective.items) && (fparams = copy(fparams))
+    return GPULattice(adapt(to, gl.elem_types), fparams, adapt(to, gl.iparams),
+                      gl.n_elems, gl.beti, gl.periodic, gl.collective)
+end
 
 # ============================================================
 # ParamSweepLattice  —  N configurations for parameter scans
@@ -391,7 +425,8 @@ Lost particles are written back as `NaN` (all 6 coordinates).
                                         @Const(etypes),
                                         @Const(fparams),
                                         @Const(iparams),
-                                        n_elems::Int32,
+                                        first_elem::Int32,
+                                        last_elem::Int32,
                                         beti)
     j = @index(Global, Linear)
     T = eltype(coords)
@@ -405,7 +440,7 @@ Lost particles are written back as `NaN` (all 6 coordinates).
 
     x, px, y, py, z, d = _gpu_track_all(x, px, y, py, z, d,
                                           etypes, fparams, iparams,
-                                          n_elems, T(beti))
+                                          first_elem, last_elem, T(beti))
 
     @inbounds coords[j, 1] = x
     @inbounds coords[j, 2] = px
@@ -469,8 +504,8 @@ end
 
 @inline function _gpu_track_all(x::T, px::T, y::T, py::T, z::T, d::T,
                                   etypes, fparams, iparams,
-                                  n_elems::Int32, beti::T) where T
-    for i in Int32(1):n_elems
+                                  first_elem::Int32, last_elem::Int32, beti::T) where T
+    for i in first_elem:last_elem
         x, px, y, py, z, d = _gpu_apply_elem(x, px, y, py, z, d,
                                                etypes, fparams, iparams,
                                                i, beti)
@@ -623,9 +658,44 @@ end
         Ex, Ey = gaussian_beam_field(x - xo, y - yo, sx, sy)
         px += amplitude * Ex
         py += amplitude * Ey
+
+    elseif etype == GPU_SC25D
+        # The scalar kernel, reading its table from the columns behind the lattice.
+        table = _PackedSCTable(fparams, nsteps)
+        zh = z - @inbounds(fparams[5, i])
+        Ex, Ey, phi = _sc_field_potential(x - @inbounds(fparams[3, i]),
+                                          y - @inbounds(fparams[4, i]), table)
+        px, py, d = _sc25d_momenta(px, py, d, zh, Ex, Ey, phi, @inbounds(fparams[2, i]),
+                                   @inbounds(fparams[7, i]), @inbounds(fparams[6, i]))
     end  # GPULattice construction guarantees a supported element type code.
 
     return x, px, y, py, z, d
+end
+
+struct _PackedSCTable{M}
+    fparams::M
+    column::Int32
+end
+
+@inline function _sc_node(t::_PackedSCTable, node)
+    k = Int32(node) - Int32(1)
+    column = t.column + (k >> Int32(2))
+    slot = Int32(4) * (k & Int32(3))
+    return @inbounds (t.fparams[slot + Int32(1), column], t.fparams[slot + Int32(2), column],
+                      t.fparams[slot + Int32(3), column], t.fparams[slot + Int32(4), column])
+end
+
+# The element column and the table columns of a frozen kick.
+_sc_element_column(::Type{T}, m::FrozenSpaceCharge25D) where T =
+    T[0, m.K, m.xc, m.yc, m.zc, m.sigz, m.g, zeros(Int(N_GPU_FPARAMS) - 7)...]
+
+function _sc_table_columns(::Type{T}, table::_SC25DTable) where T
+    columns = zeros(T, Int(N_GPU_FPARAMS), SC_TABLE_COLUMNS)
+    for node in 1:_SC_NODES
+        column, slot = fldmod1(node, SC_NODES_PER_COLUMN)
+        columns[(4slot - 3):(4slot), column] .= _sc_node(table, node)
+    end
+    return columns
 end
 
 # ============================================================
@@ -645,6 +715,7 @@ function _gpu_elem_type(elem)::Int32
     elem isa ThinMultipole && return GPU_THIN
     elem isa Patch         && return GPU_PATCH
     elem isa StrongThinGaussianBeam && return GPU_BEAMBEAM
+    elem isa Union{SpaceCharge25D,FrozenSpaceCharge25D} && return GPU_SC25D
     throw(ArgumentError("GPU tracking does not support $(typeof(elem))"))
 end
 
@@ -739,6 +810,10 @@ function _gpu_fparams(::Type{T}, elem) where T
         fp[3] = T(elem.rmssizex); fp[4] = T(elem.rmssizey)
         fp[5] = T(elem.xoffset);  fp[6] = T(elem.yoffset)
 
+    elseif et == GPU_SC25D
+        # A collective kick is written when the bunch gets there.
+        elem isa FrozenSpaceCharge25D && copyto!(fp, _sc_element_column(T, elem))
+
     elseif et == GPU_PATCH
         fp[2] = T(elem.x_offset)
         fp[3] = T(elem.y_offset)
@@ -777,13 +852,24 @@ parameters.  The result lives in CPU arrays and can be moved to a GPU
 device with `Adapt.adapt(array_type, gl)`.
 
 Metal requires `dtype = Float32`.  CUDA supports `Float32` or `Float64`.
+
+A lattice with [`SpaceCharge25D`](@ref) elements tracks a bunch only: tracking
+rewrites their kick in the packed parameters on every pass, so one `GPULattice`
+cannot track two bunches at the same time.
 """
 function GPULattice(lat::Lattice, beam::Beam = Beam(1e9); dtype::Type{T} = Float32) where T
     elems = lat.elements
     n     = length(elems)
 
+    # Space-charge kicks need more parameters than a column holds: each gets a
+    # block of columns behind the elements.
+    resolved = [e isa TimeVaryingElement ? e : _resolve_for_time(e, TimeContext(0.0)) for e in elems]
+    n_kicks = count(e -> e isa Union{SpaceCharge25D,FrozenSpaceCharge25D}, resolved)
+    collective = _PackedSpaceCharge[]
+    next_table = n + 1
+
     etypes_v  = Vector{Int32}(undef, n)
-    fparams_m = zeros(T,     N_GPU_FPARAMS, n)
+    fparams_m = zeros(T,     N_GPU_FPARAMS, n + n_kicks * SC_TABLE_COLUMNS)
     iparams_m = zeros(Int32, N_GPU_IPARAMS, n)
 
     for (i, elem) in enumerate(elems)
@@ -797,10 +883,22 @@ function GPULattice(lat::Lattice, beam::Beam = Beam(1e9); dtype::Type{T} = Float
         ip = _gpu_iparams(raw)
         for k in 1:N_GPU_FPARAMS;  fparams_m[k, i] = fp[k];  end
         for k in 1:N_GPU_IPARAMS;  iparams_m[k, i] = ip[k];  end
+        if raw isa Union{SpaceCharge25D,FrozenSpaceCharge25D}
+            iparams_m[1, i] = Int32(next_table)
+            if raw isa FrozenSpaceCharge25D
+                fparams_m[:, next_table:(next_table + SC_TABLE_COLUMNS - 1)] =
+                    _sc_table_columns(T, raw.table)
+            else
+                push!(collective, _PackedSpaceCharge(i, next_table, raw,
+                    _sc25d_strength(raw, classical_radius(beam), beam.beta * beam.gamma)))
+            end
+            next_table += SC_TABLE_COLUMNS
+        end
     end
 
     return GPULattice(
         etypes_v, fparams_m, iparams_m, Int32(n), T(beti(beam)), lat.periodic,
+        _HostList(collective),
     )
 end
 
@@ -837,6 +935,7 @@ configurations.
 | StrongThinGaussianBeam | 2 | `amplitude` (N r0 q q / γ)   |
 | StrongThinGaussianBeam | 3, 4 | `rmssizex`, `rmssizey`    |
 | StrongThinGaussianBeam | 5, 6 | `xoffset`, `yoffset`      |
+| FrozenSpaceCharge25D | 2 | `K`; slots 3, 4, 5 are `xc`, `yc`, `zc`, 6 `sigz`, 7 `g` |
 | RFCavity |  2   | `volt` (V)           |
 | RFCavity |  3   | `freq` (Hz)          |
 
@@ -861,6 +960,7 @@ function ParamSweepLattice(gl::GPULattice{T}, variations;
     isempty(variations) &&
         throw(ArgumentError("at least one parameter variation is required"))
 
+    _require_no_space_charge(gl, "ParamSweepLattice")
     n_elements = Int(gl.n_elems)
     n_variations = length(variations)
     n_variations <= typemax(Int32) ||
@@ -868,7 +968,8 @@ function ParamSweepLattice(gl::GPULattice{T}, variations;
 
     value_vectors = Vector{Vector{T}}(undef, n_variations)
     lengths = Vector{Int}(undef, n_variations)
-    variation_index_cpu = zeros(Int32, Int(N_GPU_FPARAMS), n_elements)
+    # One column per column of fparams, space-charge tables included.
+    variation_index_cpu = zeros(Int32, size(gl.fparams))
     varied_elements_cpu = zeros(Int32, n_elements)
     element_types = Array(gl.elem_types)   # host copy for validation
 
@@ -893,6 +994,11 @@ function ParamSweepLattice(gl::GPULattice{T}, variations;
             throw(ArgumentError(
                 "slot 8 (irho) of bend element $element is derived from the " *
                 "angle and length; sweep slot 2 (angle) or slot 1 (L) instead"))
+        end
+        # The transverse sizes of a space-charge kick are in its table.
+        if element_types[element] == GPU_SC25D && !(2 <= slot <= 7)
+            throw(ArgumentError(
+                "slot $slot of space-charge element $element is not a parameter; slots 2 to 7 are"))
         end
 
         vals = vec(T.(Array(values)))
@@ -1010,6 +1116,9 @@ Lost particles are written back as `NaN` (all 6 coordinates), as they are by
 [`track!`](@ref) on a `Lattice`. More than one turn requires a periodic
 `GPULattice`. `batch_linepass!(coords, gl, nturns)` is the positional
 spelling.
+
+At every [`SpaceCharge25D`](@ref) the kernel stops, the moments of the bunch are
+reduced on the device, and the next stretch starts with the kick they define.
 """
 function track!(coords::AbstractMatrix{T}, gl::GPULattice{T};
                 nturns::Integer=1) where T
@@ -1021,13 +1130,42 @@ function track!(coords::AbstractMatrix{T}, gl::GPULattice{T};
     backend = get_backend(coords)
     kernel = _gpu_linepass_kernel!(backend, _batch_workgroup(backend))
     for _ in 1:nturns
+        start = Int32(1)
+        for sc in gl.collective.items
+            if sc.index > start
+                kernel(coords, gl.elem_types, gl.fparams, gl.iparams,
+                       start, Int32(sc.index - 1), gl.beti; ndrange = n_particles)
+                KernelAbstractions.synchronize(backend)
+            end
+            _write_space_charge!(gl, sc, coords)
+            start = Int32(sc.index)
+        end
         kernel(coords, gl.elem_types, gl.fparams, gl.iparams,
-               gl.n_elems, gl.beti;
+               start, gl.n_elems, gl.beti;
                ndrange = n_particles)
         KernelAbstractions.synchronize(backend)
     end
     return coords
 end
+
+# Put the kick `sc` applies to the bunch `coords` into the packed parameters.
+function _write_space_charge!(gl::GPULattice{T}, sc::_PackedSpaceCharge, coords) where T
+    moments = coords isa Matrix ? _sc25d_moments(coords, nothing, sc.element; threaded=true) :
+              _sc25d_device_moments(coords, sc.element)
+    frozen = _sc25d_freeze(T, sc.element, sc.strength, moments, size(coords, 1))
+    rows = Int(N_GPU_FPARAMS)
+    copyto!(gl.fparams, (sc.index - 1) * rows + 1, _sc_element_column(T, frozen), 1, rows)
+    copyto!(gl.fparams, (sc.table - 1) * rows + 1, _sc_table_columns(T, frozen.table), 1,
+            rows * SC_TABLE_COLUMNS)
+    return nothing
+end
+
+# Sweeps and batched derivatives give each row its own lattice or its own seed:
+# the rows are not a bunch.
+_require_no_space_charge(gl::GPULattice, what) =
+    isempty(gl.collective.items) || throw(ArgumentError(
+        "$what: SpaceCharge25D needs a bunch, but here every row is tracked on its own. " *
+        "Freeze it first with `freeze_space_charge`."))
 
 """
     batch_linepass!(coords, gl::GPULattice, nturns = 1) -> coords
@@ -1112,7 +1250,7 @@ function _threaded_track!(coords::Matrix{T}, lat::Lattice, beam::Beam, β_inv::T
     # which specializes on the concrete element type, amortizes one dispatch
     # over a whole chunk and keeps the inner loop allocation-free. Chunking
     # (rather than `@threads for i in 1:n`) also leaves a single thread
-    # barrier per turn.
+    # barrier per turn, plus one per space-charge kick.
     chunks = _particle_chunks(n, Threads.nthreads())
     # Observation: each chunk counts and sums its own particles, added up after
     # the turn, so the threads share nothing while they track.
@@ -1121,10 +1259,22 @@ function _threaded_track!(coords::Matrix{T}, lat::Lattice, beam::Beam, β_inv::T
     for k in 1:nturns
         ctx = TimeContext(t; turn=trn)
         elements = _resolved_elements(lat, ctx)
-        Threads.@threads for ci in eachindex(chunks)
-            sums = partial === nothing ? nothing : view(partial, :, :, ci)
-            _track_chunk!(_Chunk(coords, lost, chunks[ci], beam, β_inv, nan6,
-                                 radiation_seed, trn, slots, sums), elements)
+        # A space-charge kick depends on the whole bunch, so the threads stop in
+        # front of it; frozen on the bunch as it is there, it is an element like
+        # any other and opens the next stretch.
+        stops = findall(e -> e isa SpaceCharge25D, elements)
+        isempty(stops) || (elements = AbstractElement[elements...])
+        start = firstindex(elements)
+        for stop in (stops..., lastindex(elements) + 1)
+            Threads.@threads for ci in eachindex(chunks)
+                sums = partial === nothing ? nothing : view(partial, :, :, ci)
+                _track_chunk!(_Chunk(coords, lost, chunks[ci], beam, β_inv, nan6,
+                                     radiation_seed, trn, slots, sums),
+                              elements, start:(stop - 1))
+            end
+            stop > lastindex(elements) && break
+            elements[stop] = _frozen_kick(coords, lost, elements[stop], beam; threaded=true)
+            start = stop
         end
         if partial !== nothing
             @views observed[:, :, k] .= dropdims(sum(partial; dims=3); dims=3)
@@ -1159,13 +1309,13 @@ _Chunk(coords::Matrix{T}, lost, range, beam, β_inv::T, nan6, seed::Integer, tur
     _Chunk(coords, lost, range, beam, β_inv, nan6,
            seed isa Signed ? reinterpret(UInt64, Int64(seed)) : UInt64(seed), turn, 0, slots, sums)
 
-# A chunk through a turn's elements: one dynamic dispatch per element (the
+# A chunk through the elements in `range`: one dynamic dispatch per element (the
 # element's index travels in the chunk, not boxed in the call), after which
 # applying it, its apertures and the observation after it are static.
-function _track_chunk!(chunk::_Chunk, elements)
-    for (element_index, elem_now) in enumerate(elements)
+function _track_chunk!(chunk::_Chunk, elements, range)
+    for element_index in range
         chunk.element = element_index
-        _chunk_element!(elem_now, chunk)
+        _chunk_element!(elements[element_index], chunk)
     end
     return nothing
 end

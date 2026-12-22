@@ -16,7 +16,7 @@ AI agents and integration tools should also read the [Agent Guide](@ref agent_gu
 - Symplectic 6-D tracking in canonical coordinates ``(x,p_x,y,p_y,z,\delta_E)``
   with the exact drift Hamiltonian; 
 - Supports multipoles magnets, RF and crab cavities, solenoids, wigglers, correctors,
-  beam–beam effect and longitudinal wakes
+  beam–beam effect, longitudinal wakes and space charge
 - Linear optics of coupled and uncoupled lattices, in 4-D and 6-D (in progress)
 - Multi-particle tracking on CPU threads or on NVIDIA/Apple GPUs from one
   packed lattice; lazily generated parameter sweeps

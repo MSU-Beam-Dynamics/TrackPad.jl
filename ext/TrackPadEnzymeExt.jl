@@ -99,6 +99,7 @@ function TrackPad.batch_jacobian!(
     nturns::Integer=1,
 ) where {T<:AbstractFloat}
     nturns >= 0 || throw(ArgumentError("nturns must be nonnegative"))
+    TrackPad._require_no_space_charge(gl, "batch_jacobian!")
     n_particles = _validate_coordinates(coordinates)
     _validate_jacobian(jacobian, n_particles)
 

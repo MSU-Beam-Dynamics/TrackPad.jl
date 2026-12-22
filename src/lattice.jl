@@ -476,7 +476,7 @@ get_length(elem::DriftSC) = elem.L
 get_length(elem::QuadrupoleSC) = elem.L
 get_length(elem::SextupoleSC) = elem.L
 get_length(elem::OctupoleSC) = elem.L
-get_length(elem::SpaceCharge25D) = zero(Float64)
+get_length(elem::SpaceCharge25D{T}) where T = zero(T)
 get_length(elem::FrozenSpaceCharge25D{T}) where T = zero(T)
 get_length(elem::Translation) = elem.L
 get_length(elem::YRotation) = elem.L
@@ -666,8 +666,10 @@ function _apply_element!(coords::Matrix{T}, lost_flags::AbstractVector, nparticl
     if elem_now isa Union{LongitudinalRLCWake, LongitudinalWake}
         _apply_longitudinal_wake!(coords, lost_flags, nparticles, elem_now)
     elseif elem_now isa SpaceCharge25D
-        _apply_space_charge_25d!(coords, lost_flags, nparticles, elem_now, beam,
-                                 β_inv, radiation_seed, turn, element_index)
+        # Freeze the kick on the bunch as it is, then track it like any element.
+        frozen = _frozen_kick(coords, lost_flags, elem_now, beam)
+        _track_element!(coords, lost_flags, nparticles, frozen, beam, β_inv,
+                        nothing, nothing, false, radiation_seed, turn, element_index)
     else
         rap, eap = _elem_apertures(elem_now)
         check_aperture = _apertures_active(rap, eap)
@@ -775,9 +777,9 @@ by the remaining elements and turns; pass `lost`, a vector with one entry per
 particle, to also receive the flags (anything nonzero marks a lost particle).
 
 `threaded = true` splits the bunch into one contiguous chunk per Julia thread.
-The result is identical to the serial path but the element order within a turn
-is the only synchronisation point, so collective elements (longitudinal wakes)
-are not supported there.
+The result is identical to the serial path. The threads meet at the end of each
+turn and at every [`SpaceCharge25D`](@ref), which measures the whole bunch;
+longitudinal wakes are not supported there.
 
 Time-varying elements are resolved once per turn at
 `(time + (n-1)*dt_turn, turn + n - 1)`.
@@ -824,10 +826,10 @@ function track!(coords::Matrix{T}, lat::Lattice, beam::Beam=Beam(1.0e9);
     trn = Int(turn)
 
     if threaded
-        any(e -> _is_collective(e, t, trn), lat.elements) &&
+        any(e -> _is_wake(e, t, trn), lat.elements) &&
             throw(ArgumentError(
-                "track!: collective elements (longitudinal wakes, space charge) need the whole " *
-                "bunch at once and are not supported with threaded=true"))
+                "track!: longitudinal wakes need the whole bunch at once and are " *
+                "not supported with threaded=true"))
         # Implemented next to the chunking helpers in src/gpu.jl.
         _threaded_track!(coords, lat, beam, β_inv, flags, nturns, t, dt, trn,
                          radiation_seed, slots, observed)
@@ -846,15 +848,14 @@ function track!(coords::Matrix{T}, lat::Lattice, beam::Beam=Beam(1.0e9);
     return coords
 end
 
-# Whether an element needs the whole bunch at once: a longitudinal wake, or a
-# time-varying element that is one now. Only time-varying elements are resolved:
+# Whether an element is a longitudinal wake, or a time-varying element that is
+# one now: those have no threaded path. Only time-varying elements are resolved:
 # resolving every element was a dynamic, allocating call per element and call,
 # paid on every turn by a caller that tracks one turn at a time.
-const _CollectiveElement = Union{LongitudinalRLCWake,LongitudinalWake,SpaceCharge25D}
-_is_collective(e::_CollectiveElement, t, turn) = true
-_is_collective(e::TimeVaryingElement, t, turn) =
-    _resolve_for_time(e, TimeContext(t; turn=turn)) isa _CollectiveElement
-_is_collective(e::AbstractElement, t, turn) = false
+_is_wake(e::Union{LongitudinalRLCWake,LongitudinalWake}, t, turn) = true
+_is_wake(e::TimeVaryingElement, t, turn) =
+    _resolve_for_time(e, TimeContext(t; turn=turn)) isa Union{LongitudinalRLCWake,LongitudinalWake}
+_is_wake(e::AbstractElement, t, turn) = false
 
 # Lost particles leave the tracker as NaN, whatever they were when they died.
 function _write_lost!(coords::Matrix{T}, flags::AbstractVector) where T
@@ -902,55 +903,11 @@ function physical_wake_scale(beam::Beam{T}, bunch_charge::Real,
     return beam.charge * qmacro / pc0
 end
 
-# The frozen kick of `elem` for the current bunch, or `nothing` when there is
-# no charge (no length, no particles, or nobody inside the cut).
-function _sc25d_moments(coords::Matrix{T}, lost_flags::AbstractVector,
-                        nparticles::Int, elem::SpaceCharge25D, beam::Beam) where T
-    (iszero(elem.ds) || iszero(elem.num_particle)) && return nothing
-    inside = Int[]
-    zcut = T(elem.zcut)
-    @inbounds for i in 1:nparticles
-        iszero(lost_flags[i]) && abs(coords[i, 5]) <= zcut && push!(inside, i)
-    end
-    n_in = length(inside)
-    n_in == 0 && return nothing
-    sample = coords[inside, :]
-    center = _column_centroid(sample)
-    sigma = beam_covariance(sample)
-    w = T(elem.smoothing)
-    sigx = (1 - w) * sqrt(sigma[1, 1]) + w * T(elem.sigma_ref[1])
-    sigy = (1 - w) * sqrt(sigma[3, 3]) + w * T(elem.sigma_ref[2])
-    sigz = sqrt(sigma[5, 5])
-    all(s -> isfinite(s) && s > zero(T), (sigx, sigy, sigz)) || throw(ArgumentError(
-        "SpaceCharge25D $(elem.name): the $n_in particles inside |z| <= $(elem.zcut) " *
-        "have degenerate rms sizes (σx, σy, σz) = ($sigx, $sigy, $sigz)"))
-    beta0 = T(beam.beta)
-    gamma0 = T(beam.gamma)
-    n_real = T(elem.num_particle) * T(n_in) / T(nparticles)
-    K = n_real * T(classical_radius(beam)) * T(elem.ds) / (beta0 * gamma0)^3
-    g = T(_EULER_GAMMA) - log(T(2)) + 2 * log(T(elem.pipe_radius) / ((sigx + sigy) / 2))
-    return FrozenSpaceCharge25D{T, Symbol}(elem.name, K, center[1], center[3], center[5],
-                                           sigx, sigy, sigz, g)
-end
-
-"""
-Apply one `SpaceCharge25D` kick to every alive particle of `coords`: measure
-the moments, then apply the `FrozenSpaceCharge25D` kick they define.
-
-The rms moments come from the alive particles with `|z| <= elem.zcut`; each of
-them carries `elem.num_particle / nparticles` real particles. With no particle
-inside the cut there is no charge and no kick. See [`SpaceCharge25D`](@ref).
-"""
-function _apply_space_charge_25d!(coords::Matrix{T}, lost_flags::AbstractVector,
-                                  nparticles::Int, elem::SpaceCharge25D, beam::Beam,
-                                  β_inv::T = T(beti(beam)), radiation_seed::Integer = 0,
-                                  turn::Int = 0, element_index::Int = 0) where T
-    frozen = _sc25d_moments(coords, lost_flags, nparticles, elem, beam)
-    frozen === nothing && return nothing
-    _track_element!(coords, lost_flags, nparticles, frozen, beam, β_inv,
-                    nothing, nothing, false, radiation_seed, turn, element_index)
-    return nothing
-end
+# The kick `elem` applies to the current bunch. See elements/sc_25D_sympl.jl.
+_frozen_kick(coords::AbstractMatrix{T}, lost, elem::SpaceCharge25D, beam::Beam;
+             threaded::Bool=false) where T =
+    _sc25d_freeze(T, elem, _sc25d_strength(elem, classical_radius(beam), beam.beta * beam.gamma),
+                  _sc25d_moments(coords, lost, elem; threaded=threaded), size(coords, 1))
 
 """
     freeze_space_charge(sc::SpaceCharge25D, coords, beam; lost=nothing) -> FrozenSpaceCharge25D
@@ -958,20 +915,21 @@ end
 
 Freeze the bunch moments of space-charge kicks into single-particle
 [`FrozenSpaceCharge25D`](@ref) elements, which have transfer maps
-(`transfer_map`, `findm66_refpts`, `tpsa_map`, Enzyme).
+(`transfer_map`, `findm66_refpts`, `twiss`, `tpsa_map`, Enzyme). `twiss` of a
+frozen ring, less that of the bare ring, is the incoherent tune shift.
 
 The first form uses the moments of the `N x 6` bunch `coords` (rows with a
 true `lost` flag or a `NaN` coordinate are dead). The second tracks a copy of
 `coords` through one pass of `lat` and replaces every `SpaceCharge25D` with the
 frozen kick of the bunch as it arrives there; `coords` is not modified. A
-space-charge element without charge (no particle in its cut, `ds = 0` or
+space-charge element without charge (no source particle, `ds = 0` or
 `num_particle = 0`) freezes to a zero kick. The frozen element applies exactly
 the kick the collective element would apply to that bunch.
 """
 function freeze_space_charge(sc::SpaceCharge25D, coords::AbstractMatrix, beam::Beam;
                              lost::Union{Nothing,AbstractVector}=nothing)
     c, flags = _freeze_inputs(coords, lost)
-    return _freeze_or_zero(c, flags, sc, beam)
+    return _frozen_kick(c, flags, sc, beam)
 end
 
 function freeze_space_charge(lat::Lattice, coords::AbstractMatrix, beam::Beam;
@@ -986,7 +944,7 @@ function freeze_space_charge(lat::Lattice, coords::AbstractMatrix, beam::Beam;
     for (element_index, elem) in enumerate(lat.elements)
         elem_now = _resolve_for_time(elem, ctx)
         if elem_now isa SpaceCharge25D
-            frozen = _freeze_or_zero(c, flags, elem_now, beam)
+            frozen = _frozen_kick(c, flags, elem_now, beam)
             push!(elements, frozen)
             elem_now = frozen
         else
@@ -1007,13 +965,6 @@ function _freeze_inputs(coords::AbstractMatrix, lost)
         throw(ArgumentError("lost must have one entry per particle (got $(length(lost)) for $n)"))
     flags = [!(lost === nothing || iszero(lost[i])) || !all(isfinite, view(c, i, :)) for i in 1:n]
     return c, flags
-end
-
-function _freeze_or_zero(c::Matrix{T}, flags, sc::SpaceCharge25D, beam::Beam) where T
-    frozen = _sc25d_moments(c, flags, size(c, 1), sc, beam)
-    frozen === nothing || return frozen
-    return FrozenSpaceCharge25D{T, Symbol}(sc.name, zero(T), zero(T), zero(T), zero(T),
-                                           one(T), one(T), one(T), zero(T))
 end
 
 # =============================================================================

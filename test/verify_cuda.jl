@@ -180,3 +180,17 @@ end
     )
     @test hessian_actual == permutedims(hessian_actual, (1, 2, 4, 3))
 end
+
+@testset "CUDA space charge" begin
+    beam = Beam(kinetic=400e6, mass=M_PROTON)
+    sc = SpaceCharge25D(2.0, 2e11; pipe_radius=0.04)
+    ring = Lattice(AbstractElement[Drift(1.0), sc, Quadrupole(0.3, 1.2), sc]; periodic=true)
+    for (T, tol) in ((Float32, 1e-5), (Float64, 1e-12))
+        coords = initial_coordinates(T, 4096)
+        coords[:, 5] .*= T(500)                       # a bunch some 10 cm long
+        expected = track!(copy(coords), GPULattice(ring, beam; dtype=T); nturns=3)
+        device = CUDA.CuArray(coords)
+        CUDA.@sync track!(device, gpu_adapt(ring, beam, CUDA.CUDABackend(); dtype=T); nturns=3)
+        @test all(maximum(abs, Array(device) - expected; dims=1) .<= tol .* maximum(abs, expected; dims=1))
+    end
+end

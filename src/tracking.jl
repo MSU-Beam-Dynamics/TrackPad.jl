@@ -2646,141 +2646,35 @@ end
 end
 
 # =============================================================================
-# 2.5-D symplectic space charge (J. Qiang, LBNL-2001674)
-#
-# The transverse kick is the Bassetti-Erskine field above; the longitudinal kick
-# needs the potential phi of the same field (E = -grad phi), written as Qiang's
-# one-dimensional integral over u in [0, 1]:
-#
-#   phi(x, y) = 2 a ∫_0^1 [exp(-u^2 (x'^2 + y'^2/t)/2) - 1] / (u sqrt(t)) du,
-#   t = a^2 + (1 - a^2) u^2,  a = sigmax/sigmay,  x' = x/sigmax,  y' = y/sigmay.
-#
-# With the axes ordered so that a <= 1, a fixed 64-node Gauss-Legendre rule gives
-# relative accuracy better than 1e-8 up to aspect ratio 20 and 10 sigma (the
-# 101-point Simpson rule of the reference implementation reaches 2e-4 on flat
-# beams). Since the transverse kick comes from Bassetti-Erskine, that error is
-# the only mismatch between the kick and the gradient of one Hamiltonian.
+# 2.5-D symplectic space charge: the quadrature and the moments are in
+# elements/sc_25D_sympl.jl
 # =============================================================================
 
-function _gauss_legendre_unit(n::Int)
-    nodes = zeros(n)
-    weights = zeros(n)
-    for i in 1:n
-        t = cos(pi * (i - 0.25) / (n + 0.5))
-        dp = 0.0
-        for _ in 1:100
-            p0, p1 = 1.0, t
-            for k in 2:n
-                p0, p1 = p1, ((2k - 1) * t * p1 - (k - 1) * p0) / k
-            end
-            dp = n * (t * p1 - p0) / (t * t - 1)
-            step = p1 / dp
-            t -= step
-            abs(step) <= 4eps() && break
-        end
-        p0, p1 = 1.0, t
-        for k in 2:n
-            p0, p1 = p1, ((2k - 1) * t * p1 - (k - 1) * p0) / k
-        end
-        dp = n * (t * p1 - p0) / (t * t - 1)
-        nodes[i] = (1 - t) / 2                     # map [-1, 1] -> [0, 1]
-        weights[i] = 1 / ((1 - t * t) * dp * dp)   # 2/((1-t^2) P'^2), halved
-    end
-    return ntuple(i -> nodes[i], n), ntuple(i -> weights[i], n)
-end
-
-const _SC_GL_N = 64
-const _SC_GL_U, _SC_GL_W = _gauss_legendre_unit(_SC_GL_N)
-const _EULER_GAMMA = 0.5772156649015329
-
-"""
-    gaussian_beam_potential(x, y, sigmax, sigmay) -> phi
-
-Potential of [`gaussian_beam_field`](@ref): `(Ex, Ey) = -∇phi`, with
-`phi(0, 0) = 0` (so `phi <= 0`). Far from the beam
-`phi ≈ -2 ln r + 2 ln σ̄ + ln 2 - γ_Euler`, `σ̄ = (sigmax + sigmay)/2`. Computed
-from Qiang's one-dimensional integral (LBNL-2001674) with 64-node
-Gauss-Legendre quadrature; round beams need no special case.
-"""
-@inline gaussian_beam_potential(x::Real, y::Real, sigmax::Real, sigmay::Real) =
-    gaussian_beam_potential(promote(float(x), y, sigmax, sigmay)...)
-
-@inline function gaussian_beam_potential(x::T, y::T, sigmax::T, sigmay::T) where {T<:Real}
-    # phi is symmetric under (x, sigmax) <-> (y, sigmay); a = sigmax/sigmay <= 1
-    # is the well-conditioned orientation of the integral.
-    if sigmax > sigmay
-        x, y, sigmax, sigmay = y, x, sigmay, sigmax
-    end
-    a = sigmax / sigmay
-    a2 = a * a
-    xp2 = (x / sigmax)^2
-    yp2 = (y / sigmay)^2
-    s = zero(T)
-    @inbounds for k in 1:_SC_GL_N
-        u = T(_SC_GL_U[k])
-        t = a2 + (1 - a2) * u * u
-        s += T(_SC_GL_W[k]) * expm1(-u * u * (xp2 + yp2 / t) / 2) / (u * sqrt(t))
-    end
-    return 2 * a * s
-end
-
-# Field and potential together from Qiang's integral, for coordinate types
-# without a Faddeeva function (TPSA series). With Q = x'^2 + y'^2/t,
-#   phi = 2a ∫ (e^{-u^2 Q/2} - 1)/(u sqrt t) du,
-#   Ex  = 2a (x/sigmax^2) ∫ u e^{-u^2 Q/2} / sqrt t du,
-#   Ey  = 2a (y/sigmay^2) ∫ u e^{-u^2 Q/2} / t^{3/2} du,
-# the exact gradient of the same quadrature. Only exp and arithmetic act on
-# the coordinates.
-@inline function _gl_beam_field_potential(x, y, sigmax::T, sigmay::T) where {T<:Real}
-    if sigmax > sigmay
-        Ey, Ex, phi = _gl_beam_field_potential(y, x, sigmay, sigmax)
-        return Ex, Ey, phi
-    end
-    a = sigmax / sigmay
-    a2 = a * a
-    Q0 = (x / sigmax)^2
-    Q1 = (y / sigmay)^2
-    sphi = zero(x * y)
-    sx = zero(x * y)
-    sy = zero(x * y)
-    @inbounds for k in 1:_SC_GL_N
-        u = T(_SC_GL_U[k])
-        w = T(_SC_GL_W[k])
-        t = a2 + (1 - a2) * u * u
-        st = sqrt(t)
-        e = exp(-(u * u / 2) * (Q0 + Q1 / t))
-        sphi += (w / (u * st)) * (e - 1)
-        sx += (w * u / st) * e
-        sy += (w * u / (t * st)) * e
-    end
-    return (2a / sigmax^2) * x * sx, (2a / sigmay^2) * y * sy, 2a * sphi
-end
-
-# The kick of H = K rho(z) [phi(x, y) + g] for frozen moments.
-@inline function _sc25d_kick(r::SVector{6,S}, m::FrozenSpaceCharge25D{T}) where {S,T}
-    xh = r[1] - m.xc
-    yh = r[3] - m.yc
-    zh = r[5] - m.zc
-    Ex, Ey = gaussian_beam_field(xh, yh, m.sigx, m.sigy)
-    phi = gaussian_beam_potential(xh, yh, m.sigx, m.sigy) + m.g
-    return _sc25d_apply(r, m, Ex, Ey, phi, zh)
-end
-
-@inline function _sc25d_apply(r::SVector{6,S}, m::FrozenSpaceCharge25D{T}, Ex, Ey, phi, zh) where {S,T}
-    rho = exp(-zh * zh / (2 * m.sigz * m.sigz)) * (1 / (T(sqrt(2pi)) * m.sigz))
-    Krho = m.K * rho
+# Kick of H = K rho(zh) [phi + g] given the field at the particle.
+@inline function _sc25d_momenta(px, py, delta, zh, Ex, Ey, phi, K, g, sigz)
+    inv_sigz2 = 1 / (sigz * sigz)
+    Krho = K * exp(-zh * zh * inv_sigz2 / 2) * (oftype(sigz, 1 / sqrt(2pi)) / sigz)
     # rho'(z) = -rho z / sigz^2, so -K rho' (phi + g) = K rho z (phi + g) / sigz^2.
-    return SVector{6,S}(r[1], r[2] + Krho * Ex, r[3], r[4] + Krho * Ey,
-                        r[5], r[6] + Krho * zh * phi * (1 / (m.sigz * m.sigz)))
+    return px + Krho * Ex, py + Krho * Ey, delta + Krho * zh * (phi + g) * inv_sigz2
 end
 
-pass!(elem::FrozenSpaceCharge25D, r::SVector{6}, ::Any=one(Float64)) = _sc25d_kick(r, elem)
+# Compiled once and called: the compiler may order a vectorized sum differently
+# at every place it inlines it, and serial, threaded and frozen tracking are
+# promised to agree to the bit.
+@noinline _sc_field_potential_called(x, y, table) = _sc_field_potential(x, y, table)
 
-function pass!(::SpaceCharge25D, ::SVector{6}, ::Any=one(Float64))
+@inline function pass!(m::FrozenSpaceCharge25D, r::SVector{6,S}, ::Any=nothing) where S
+    zh = r[5] - m.zc
+    Ex, Ey, phi = _sc_field_potential_called(r[1] - m.xc, r[3] - m.yc, m.table)
+    px, py, delta = _sc25d_momenta(r[2], r[4], r[6], zh, Ex, Ey, phi, m.K, m.g, m.sigz)
+    return SVector{6,S}(r[1], px, r[3], py, r[5], delta)
+end
+
+function pass!(::SpaceCharge25D, ::SVector{6}, ::Any=nothing)
     throw(ArgumentError(
         "SpaceCharge25D is collective: the kick depends on the rms moments of " *
-        "the bunch. Use `track!`/`linepass!` with an N x 6 particle matrix " *
-        "instead of single-particle tracking or optics."))
+        "the bunch. Track an N x 6 particle matrix instead of a single particle, " *
+        "or use `freeze_space_charge` to get a lattice with a transfer map."))
 end
 
 """

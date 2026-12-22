@@ -249,7 +249,8 @@ LongitudinalRFMap
 !!! warning "These elements apply no space charge"
     They track like their regular counterparts. The extra parameters `a`, `b` [m]
     and `Nl`, `Nm`, `Nsteps` are stored for lattices written for JuTrack, but no
-    space-charge kick is computed from them.
+    space-charge kick is computed from them. For space charge use
+    [`SpaceCharge25D`](@ref), below.
 
 ```@docs
 DriftSC
@@ -263,29 +264,36 @@ RBendSC
 ### 2.5-D symplectic space charge
 
 `SpaceCharge25D` is a thin, self-consistent space-charge kick for a Gaussian
-bunch (J. Qiang, LBNL-2001674). At each pass it measures the centroid and rms
-sizes of the bunch with [`beam_covariance`](@ref), then kicks every alive
-macroparticle with the gradient of one Hamiltonian: Bassetti–Erskine
-([`gaussian_beam_field`](@ref)) transversely, and the longitudinal kick from
-the potential [`gaussian_beam_potential`](@ref) referenced to the pipe wall.
-It is collective, so it runs only in serial `track!`/`linepass!` on an
-`N x 6` matrix; see the [space-charge convention](@ref conventions).
+bunch (J. Qiang, LBNL-2001674). At each pass it measures the centroid, the
+transverse covariance (tilt included) and the length of the bunch, then kicks
+every alive macroparticle with the gradient of one Hamiltonian, longitudinally as
+well as transversely. The [space-charge convention](@ref space_charge) gives the
+formulas and, before you rely on it, the assumptions.
 
 ```julia
 beam = Beam(kinetic = 400e6, mass = TrackPad.M_PROTON)
-sc = SpaceCharge25D(2.0, 2e11; pipe_radius = 0.04)   # one kick per 2 m, 2e11 protons
-ring = Lattice(AbstractElement[cell..., sc]; periodic = true)
-track!(coords, ring, beam; nturns = 1000)
+sc = SpaceCharge25D(2.0, 2e11; pipe_radius = 0.04)   # one kick for 2 m, 2e11 protons
+cell = AbstractElement[Quadrupole(0.3, 1.1), Drift(0.85), sc, Drift(0.85),
+                       Quadrupole(0.3, -1.1), Drift(0.85), sc, Drift(0.85)]
+ring = Lattice(repeat(cell, 12); periodic = true)    # 24 kicks x 2 m = 48 m, its length
+track!(coords, ring, beam; nturns = 1000, threaded = true)
 ```
 
-For transfer maps, freeze the bunch moments. `freeze_space_charge(lat, coords,
-beam)` tracks the bunch through one pass and replaces each `SpaceCharge25D` with
-a single-particle `FrozenSpaceCharge25D` built from the bunch arriving there.
-That element tracks exactly like the collective one, and `transfer_map`,
-`tpsa_map` (elliptical beams included) and Enzyme all accept it:
+Place several kicks per cell, each with the length it stands for as `ds`: they
+should add up to the circumference. The kick needs the whole bunch, so it works on
+an `N x 6` matrix: serial, on threads (with identical results), or on a GPU
+through [`GPULattice`](@ref). Single-particle tracking and optics reject it.
+
+For those, freeze the bunch moments. `freeze_space_charge(lat, coords, beam)`
+tracks the bunch through one pass and replaces each `SpaceCharge25D` with a
+single-particle `FrozenSpaceCharge25D` built from the bunch arriving there. That
+element tracks exactly like the collective one, and `twiss`, `transfer_map`,
+`tpsa_map` and Enzyme all accept it:
 
 ```julia
 flat = freeze_space_charge(ring, coords, beam)
+bare = Lattice([e for e in ring.elements if !(e isa SpaceCharge25D)]; periodic = true)
+twiss(flat, beam).tunex - twiss(bare, beam).tunex          # incoherent tune shift
 M = transfer_map(flat, beam; reference = orbit)            # 6x6, finite differences
 T = tpsa_map(flat, beam; order = 2, closed_orbit = orbit)  # Taylor map
 ```
