@@ -106,6 +106,22 @@ end
     run_cuda_case(Float64)
 end
 
+@testset "CUDA beam-beam" begin
+    beam = Beam(3e9)
+    # both signs of y, and both aspect ratios: wide, tall and round
+    ring = Lattice(AbstractElement[
+        StrongThinGaussianBeam(1e-7, 1.2e-4, 4e-5; yoffset=1e-5), Drift(0.1),
+        StrongThinGaussianBeam(1e-7, 4e-5, 1.2e-4), Drift(0.1),
+        StrongThinGaussianBeam(1e-7, 1e-4, 1e-4)])
+    for (T, tol) in ((Float32, 1e-5), (Float64, 1e-12))
+        coords = initial_coordinates(T, 4096)
+        expected = track!(copy(coords), GPULattice(ring, beam; dtype=T))
+        device = CUDA.CuArray(coords)
+        CUDA.@sync track!(device, gpu_adapt(ring, beam, CUDA.CUDABackend(); dtype=T))
+        @test all(maximum(abs, Array(device) - expected; dims=1) .<= tol .* maximum(abs, expected; dims=1))
+    end
+end
+
 @testset "CUDA A100 Enzyme derivatives" begin
     T = Float64
     n = 64

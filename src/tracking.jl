@@ -2627,12 +2627,14 @@ const _ROUND_SERIES_C = ntuple(i -> Float64((-1)^(i - 1) // factorial(big(i))), 
 end
 
 # Bassetti & Erskine, CERN-ISR-TH/80-06, for sigmax > sigmay. The formula holds
-# for y >= 0; y < 0 follows from Ey(x,-y) = -Ey(x,y), Ex(x,-y) = Ex(x,y).
+# for y >= 0; y < 0 follows from Ey(x,-y) = -Ey(x,y), Ex(x,-y) = Ex(x,y). The
+# reflection is written out, not done by a recursive call: with recursion
+# anywhere in a kernel, NVIDIA's compiler reports the stack of the entry function
+# alone and leaves out what it calls, so the Float64 kernel overran its stack on
+# CUDA (ERROR_ILLEGAL_ADDRESS), even in lattices without a beam-beam element.
 @inline function _bassetti_erskine(x::T, y::T, sigmax::T, sigmay::T) where {T<:Real}
-    if y < zero(T)
-        Ex, Ey = _bassetti_erskine(x, -y, sigmax, sigmay)
-        return Ex, -Ey
-    end
+    below = y < zero(T)
+    y = ifelse(below, -y, y)
     sx2 = sigmax * sigmax
     sy2 = sigmay * sigmay
     s = sqrt(2 * (sx2 - sy2))
@@ -2642,7 +2644,8 @@ end
     F = faddeeva_w(z1) - expo * faddeeva_w(z2)
     # E_y + i E_x = C F  with C = 2 sqrt(pi) / s  (round limit: 2 (1-e^{-u}) / r)
     C = 2 * T(sqrt(pi)) / s
-    return C * imag(F), C * real(F)
+    Ey = C * real(F)
+    return C * imag(F), ifelse(below, -Ey, Ey)
 end
 
 """
