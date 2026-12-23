@@ -2,6 +2,7 @@ using Test
 using TrackPad
 using StaticArrays
 using LinearAlgebra
+using PolySeries
 
 # Finite-β0 behaviour of every magnet, against the equations of motion themselves.
 # JuTrack parity is checked at β0 = 1, where a missing velocity term is invisible,
@@ -129,5 +130,99 @@ end
     for beam in LOW_ENERGY_BEAMS
         packed = track!(copy(coords), GPULattice(line, beam; dtype=Float64))
         @test packed ≈ track!(copy(coords), line, beam) atol = 1e-15
+    end
+end
+
+# An electron through the gap of a cavity: axisymmetric field from its profile E(s) on
+# the axis, to first order in r. Returns the energy gain [eV] and Δpr/(r P0) [1/m].
+function gap_reference(kinetic, volt, freq, phase; rms=0.01, r0=1e-4, n=4000)
+    mc2, w = TrackPad.M_ELECTRON, 2pi * freq / TrackPad.C_LIGHT
+    profile(s) = volt / (sqrt(2pi) * rms) * exp(-s^2 / (2rms^2))
+    p0 = sqrt((kinetic + mc2)^2 - mc2^2)
+    function rhs(u, s)
+        r, pr, ps, ct = u
+        energy = sqrt(mc2^2 + pr^2 + ps^2)
+        e = profile(s); de = -s / rms^2 * e
+        es = e * cos(w * ct + phase)
+        er = -r / 2 * de * cos(w * ct + phase)
+        b = -r / 2 * w * e * sin(w * ct + phase)
+        return SVector(pr / ps, (er * energy - ps * b) / ps, (es * energy + pr * b) / ps, energy / ps)
+    end
+    L = 8rms; h = 2L / n
+    u = SVector(r0, 0.0, p0, -L * (kinetic + mc2) / p0)
+    for i in 1:n
+        s = -L + (i - 1) * h
+        k1 = rhs(u, s); k2 = rhs(u + h / 2 * k1, s + h / 2)
+        k3 = rhs(u + h / 2 * k2, s + h / 2); k4 = rhs(u + h * k3, s + h)
+        u += h / 6 * (k1 + 2k2 + 2k3 + k4)
+    end
+    return sqrt(mc2^2 + u[2]^2 + u[3]^2) - kinetic - mc2, u[2] / p0 / r0
+end
+
+@testset "Transverse RF focusing" begin
+    freq, rms = 500e6, 0.01
+    k = 2pi * freq / TrackPad.C_LIGHT
+    @testset "against a particle in the field of a gap" begin
+        # 1 kV: the focusing of second order in the voltage is negligible
+        for kinetic in (350e3, 1e6, 1e7), phase in (-pi / 2, pi / 2)
+            beam = Beam(kinetic=kinetic, charge=1.0)
+            transit = exp(-(k * rms / beam.beta)^2 / 2)
+            cavity = RFCavity(0.0, 1e3 * transit, freq; philag=pi / 2 - phase, energy=beam.energy)
+            gain, focus = gap_reference(kinetic, 1e3, freq, phase; rms=rms)
+            r = pass!(cavity, SVector(1e-4, 0.0, 2e-4, 0.0, 0.0, 0.0), 1 / beam.beta)
+            @test r[2] / 1e-4 ≈ focus rtol = 2e-3
+            @test r[4] / 2e-4 ≈ focus rtol = 2e-3
+            @test r[6] * p0c(beam) ≈ gain atol = 0.02
+        end
+        # bunching (a late particle gains more) defocuses
+        beam = Beam(kinetic=350e3, charge=1.0)
+        cavity = RFCavity(0.0, 1e3, freq; philag=Float64(pi), energy=beam.energy)
+        late = pass!(cavity, SVector(1e-4, 0.0, 0.0, 0.0, -1e-3, 0.0), 1 / beam.beta)
+        @test late[6] > 0 && late[2] > 0
+    end
+
+    beam = Beam(kinetic=350e3)
+    beti = 1 / beam.beta
+    cavity(; energy=beam.energy, L=0.0) =
+        RFCavity(L, 1e5, freq, 2e-3; philag=0.7, energy=energy, charge=-1.0)
+    r = SVector(1.5e-2, 1e-3, -1e-2, 2e-3, 5e-3, 1e-3)
+
+    @testset "symplectic, and gone for β0 = 1" begin
+        J = zeros(6, 6)
+        for i in (1, 3, 5); J[i, i+1] = 1; J[i+1, i] = -1; end
+        accel = AccelCavity(0.0; volt=1e5, freq=freq, phis=0.4, energy=beam.energy, charge=-1.0)
+        for elem in (cavity(), cavity(L=0.1), accel)
+            M = hcat((begin
+                e = SVector{6}(ntuple(i -> i == j ? 1e-5 : 0.0, 6))
+                (pass!(elem, r + e, beti) - pass!(elem, r - e, beti)) / 2e-5
+            end for j in 1:6)...)
+            @test norm(M' * J * M - J, Inf) < 1e-8
+        end
+        fast = pass!(cavity(), r, 1.0)
+        @test fast[2] == r[2] && fast[4] == r[4]
+        v = -1e5 / beam.energy
+        @test fast[6] == r[6] - v * sin(-2pi * freq * ((r[5] + 2e-3) / TrackPad.C_LIGHT) - 0.7)
+        ring = Beam(5e9)
+        @test abs(pass!(cavity(energy=ring.energy), r, 1 / ring.beta)[2] - r[2]) < 1e-13
+    end
+
+    @testset "AccelCavity has the kick of RFCavity" begin
+        accel = AccelCavity(0.0; volt=1e5, freq=freq, phis=0.4, energy=beam.energy)
+        rf = RFCavity(0.0, 1e5, freq; philag=-0.4 - pi, energy=beam.energy)
+        reference_gain = 1e5 / p0c(beam) * sin(0.4)
+        @test pass!(accel, r, beti) ≈ pass!(rf, r, beti) - SVector(0, 0, 0, 0, 0, reference_gain) atol = 1e-14
+    end
+
+    @testset "packed kernel, Taylor map" begin
+        line = Lattice(AbstractElement[cavity(L=0.1), Drift(0.2), cavity()])
+        coords = permutedims(hcat(Vector(r), zeros(6)))
+        for T in (Float64, Float32)
+            packed = track!(T.(coords), GPULattice(line, beam; dtype=T))
+            @test packed ≈ track!(copy(coords), line, beam) atol = (T === Float64 ? 1e-15 : 1e-7)
+        end
+        orbit = zeros(6)
+        map6 = tpsa_map(line, beam; order=1, closed_orbit=orbit)
+        M = [element(map6[i], [Int(m == j) for m in 1:6]) for i in 1:6, j in 1:6]
+        @test M ≈ transfer_map(line, beam; reference=SVector{6}(orbit)) atol = 1e-7
     end
 end

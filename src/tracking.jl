@@ -1144,11 +1144,40 @@ end
 # =============================================================================
 
 """
+    _rf_gap_kick(x, y, phase, v, k, beti) -> (Δpx, Δpy, ΔδE)
+
+Kick of an RF gap of normalized voltage `v = qV/(P0 c)` and wave number `k = 2πf/c`
+at the phase `phase(z)`, `dphase/dz = -k`, from the one Hamiltonian
+
+    H = (v/k) cos(phase) I0(κr),    κ = k/(β0 γ0),
+    ΔδE = -∂H/∂z = -v sin(phase) I0(κr),
+    Δpx = -∂H/∂x = -(v k/(2 β0²γ0²)) x cos(phase) (2 I1(κr)/κr).
+
+The component of the field that stays in step with a particle of speed `β0 c` varies
+as `I0(κr)` across the aperture. That is Maxwell's equations, and it is what makes a
+cavity focus: the energy kick alone is the limit `γ0 → ∞`. The transverse
+kick is of first order in `v`. The focusing of order `v²`, which acts on crest too,
+depends on the field profile along the gap and is not included.
+
+`I0` is summed to order `(κr)^8` and `I1` is the exact derivative of that sum, so the
+kick is symplectic to roundoff for any `κr`; the sum is accurate to 1e-4 at `κr = 2`.
+"""
+@inline function _rf_gap_kick(x, y, phase, v::T, k::T, beti::T) where {T<:Real}
+    inv_bg2 = (beti - one(T)) * (beti + one(T))          # 1/(β0γ0)²
+    u = k * k * inv_bg2 * (x * x + y * y) / 4            # (κr/2)²
+    i0 = one(T) + u * (one(T) + u / 4 * (one(T) + u / 9 * (one(T) + u / 16)))
+    di0 = one(T) + u / 2 * (one(T) + u / 6 * (one(T) + u / 12))      # dI0/du
+    focus = -(v * k * inv_bg2 / 2) * cos(phase) * di0
+    return focus * x, focus * y, -v * sin(phase) * i0
+end
+
+"""
     pass!(elem::RFCavity, r::SVector{6,T}, beti=1.0) -> SVector{6,T}
 
 Track particle through an RF Cavity using drift-kick-drift.
-The energy kick is normalized by the reference `P0*c` reconstructed from
-`elem.energy` (total energy) and `beti`.
+The kick is normalized by the reference `P0*c` reconstructed from
+`elem.energy` (total energy) and `beti`. It includes the transverse RF focusing of
+first order in the voltage, which falls as `1/(β0γ0)³`; see `_rf_gap_kick`.
 """
 function pass!(elem::RFCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     if elem.L > zero(T)
@@ -1157,8 +1186,8 @@ function pass!(elem::RFCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
     if elem.energy > zero(T)
         kick = elem.charge * elem.volt / _reference_p0c(elem.energy, beti)
         phase = -T(2pi) * elem.freq * ((r[5] + elem.lag) / T(C_LIGHT)) - elem.philag
-        delta_new = r[6] - kick * sin(phase)
-        r = SVector(r[1], r[2], r[3], r[4], r[5], delta_new)
+        dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], phase, kick, _rf_k(elem), beti)
+        r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta)
     end
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
@@ -2439,9 +2468,11 @@ end
 
 function pass!(elem::AccelCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
-    sv = sin(-elem.k * r[5] + elem.phis) - sin(elem.phis)
-    delta_new = r[6] + (elem.charge * elem.volt / p0c) * sv
-    return SVector(r[1], r[2], r[3], r[4], r[5], delta_new)
+    # The energy the reference particle gains is taken out; its phase here has the
+    # opposite sign of `RFCavity`'s kick. Transverse focusing as in `RFCavity`.
+    kick = elem.charge * elem.volt / p0c
+    dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], -elem.k * r[5] + elem.phis, -kick, elem.k, beti)
+    return SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta - kick * sin(elem.phis))
 end
 
 # =============================================================================

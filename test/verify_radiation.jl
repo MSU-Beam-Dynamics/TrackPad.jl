@@ -3,6 +3,7 @@ using Statistics
 using StaticArrays
 using LinearAlgebra
 using TrackPad
+using PolySeries: element
 
 # Independent of TrackPad's own constants: ħc and Sands' photon second moment
 # N<u²> = (55/(24√3)) u_c P_γ, the coefficient of AT's diffusion matrix.
@@ -256,7 +257,11 @@ end
         Wiggler(0.4; lw=0.1, Bmax=0.3, Nsteps=8, rad=rad,
                 energy=beam.energy, mass=beam.mass, charge=beam.charge)])
     same_twiss(a, b) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(typeof(a)))
-    coefficients(m) = [getfield(t, :c) for t in m]     # CTPS has no value ==
+    # CTPS has no value ==, and its storage is undefined where a degree is inactive:
+    # read the coefficients through the accessor.
+    monomials = [[count(==(v), m) for v in 1:6] for d in 0:2
+                 for m in Iterators.product(ntuple(_ -> 1:6, d)...) if issorted(m)]
+    coefficients(m) = [element(t, e) for t in m, e in monomials]
 
     plain = lattice(0)
     r0 = SVector(1e-4, 0.0, -1e-4, 0.0, 0.0, 1e-4)

@@ -6,6 +6,16 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
+  `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
+  now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field
+  across the aperture, and stays symplectic. 100 kV at 500 MHz have a focal length of
+  2.4 m at 350 keV; for GeV electrons nothing changes. Hadron rings with strong RF at
+  low energy see a small tune shift. The focusing of second order in the voltage is
+  still left out; see the conventions page.
+
 ### Fixed
 
 - **Off-energy particles slip in every magnet.** `Solenoid`, `Corrector`, `LBend`

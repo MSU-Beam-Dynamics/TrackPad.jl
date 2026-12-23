@@ -279,16 +279,21 @@ TrackPad at low energy is physics that other elements leave out:
 
 | element | left out | size | negligible (below about 1 %) for |
 |---|---|---|---|
-| `RFCavity` | transverse RF (de)focusing | ``\Delta p_x/x=\pi\,\hat qV\sin\phi/[mc^2(\beta\gamma)^3\lambda]`` | see below |
+| `RFCavity`, `AccelCavity` | transverse RF focusing of second order in ``V`` | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` | see below |
 | `RFCavity`, `AccelCavity` | transit-time factor, and its change with speed | ``\sin(\omega g/2\beta c)/(\omega g/2\beta c)`` over a gap ``g`` | `volt` must be the effective voltage; its change is negligible when ``\Delta\beta/\beta`` across the bunch and the cavity is |
 | `StrongThinGaussianBeam`, `StrongGaussianBeam` | finite speed of the beams | kick too small by ``(1+\beta_w\beta_s)/[\beta_w(\beta_w+\beta_s)]``, about ``1+1/2\gamma^2`` for equal beams | ``\gamma>8`` |
 | `LongitudinalRFMap` | second order in ``\delta_E`` | — | small ``\delta_E`` |
 | `LorentzBoost` | finite speed (Hirata's ultrarelativistic boost) | ``O(1/\gamma^2)`` | ``\gamma>10`` |
 
-For a 100 kV cavity at 500 MHz the first entry is a focal length of 2.4 m for an
-electron of 350 keV, 21 m at 1 MeV and 8 km at 10 MeV. Without such a cavity a
-350 keV line can be tracked; with one, trust TrackPad from ``\beta\gamma\gtrsim10``
-(5 MeV electrons, 9 GeV protons), or check the formula for the cavity at hand.
+The cavities do include the focusing of first order in ``V``
+([RF Phase and Charge](@ref rf_phase)), which defocuses a bunching cavity: for 100 kV
+at 500 MHz its focal length at the zero crossing is 2.4 m for an electron of 350 keV,
+21 m at 1 MeV and 8 km at 10 MeV. The missing term acts on crest too, always focuses,
+and falls only as ``1/P_0^2``: over a gap a few centimetres long the same 100 kV give
+3 m at 350 keV, 22 m at 1 MeV, 1.6 km at 10 MeV and 140 km at 100 MeV. It grows
+with the square of the gradient, so a high-gradient linac needs it well above
+10 MeV. The cavity elements carry no field profile to compute it from. Compare it
+with the focusing of the lattice before trusting a line that contains cavities.
 Energies are not checked at run time.
 
 ### Dipole edge
@@ -588,7 +593,7 @@ potential, so it is not even symplectic.
 `test/verify_curved_multipole.jl` pins the field equation, the closed form and
 the MAD-X/PTC numbers.
 
-## RF Phase and Charge
+## [RF Phase and Charge](@id rf_phase)
 
 For `RFCavity`, the implemented phase is
 
@@ -613,12 +618,24 @@ computes ``P_0c=\beta_0E_0`` from the element's total energy and the beam's
 ``\beta_0`` and applies the canonical kick
 
 ```math
-\delta_E^+
-=\delta_E^-
--\frac{\widehat q V}{P_0c}\sin\phi.
+\delta_E^+=\delta_E^--v\,I_0(\kappa r)\sin\phi,\qquad
+p_{x,y}^+=p_{x,y}^--\frac{v\,k}{2\beta_0^2\gamma_0^2}\,
+\frac{2I_1(\kappa r)}{\kappa r}\cos\phi\;(x,y),
 ```
 
-`CrabCavity` and `AccelCavity` use the same ``\widehat qV/(P_0c)``
+with ``v=\widehat qV/(P_0c)``, ``k=2\pi f/c``, ``\kappa=k/(\beta_0\gamma_0)`` and
+``r^2=x^2+y^2``. Both follow from the one Hamiltonian
+``(v/k)\cos\phi\,I_0(\kappa r)``, so the kick is symplectic. ``I_0(\kappa r)`` is how the
+component of the field that stays in step with a particle of speed ``\beta_0c``
+varies across the aperture; an energy kick without the transverse one is its limit for
+``\gamma_0\to\infty``. On the axis the transverse kick is a focal strength
+``\pi\widehat qV\cos\phi/[mc^2(\beta_0\gamma_0)^3\lambda]``, negligible in an
+electron ring (``10^{-11}`` m⁻¹ for 1 MV at 500 MHz and 5 GeV). AT, JuTrack and
+earlier versions of TrackPad leave it out. ``V`` is the effective voltage, transit time
+included.
+
+`AccelCavity` applies the same kick with the reference particle's energy gain taken
+out. `CrabCavity` and `AccelCavity` use the same ``\widehat qV/(P_0c)``
 normalization and expose `charge` for the signed reference charge. Their phase
 depends on ``-kz`` because ``z=-c\Delta t``.
 

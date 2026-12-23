@@ -573,11 +573,11 @@ end
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
         end
         if energy > zero(T)
-            beta  = one(T) / beti
-            p0c   = energy * beta                    # P0*c = β0 E0, `energy` is total
-            kick  = charge * volt / p0c
+            p0c   = energy / beti                    # P0*c = β0 E0, `energy` is total
+            k     = T(2*pi) * freq / T(2.99792458e8)
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
-            d     = d - kick * sin(phase)
+            dpx, dpy, dd = _rf_gap_kick(x, y, phase, charge * volt / p0c, k, beti)
+            px += dpx; py += dpy; d += dd
         end
         if L > zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)

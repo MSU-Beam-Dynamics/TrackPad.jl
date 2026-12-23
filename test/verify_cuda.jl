@@ -106,6 +106,23 @@ end
     run_cuda_case(Float64)
 end
 
+@testset "CUDA low energy" begin
+    beam = Beam(kinetic=350e3)
+    edge = (fint1=0.5, fint2=0.5, gap=0.05)
+    ring = Lattice(AbstractElement[
+        RFCavity(0.1, 1e5, 500e6, 2e-3; energy=beam.energy, charge=-1.0),
+        Solenoid(0.2, 2.0), Corrector(0.1, 1e-4, -1e-4),
+        SBend(0.3, 0.1, 0.05, 0.05; edge...),
+        SBend(0.3, 0.1, 0.05, 0.05; edge..., fringe_bend_entrance=2, fringe_bend_exit=3)])
+    for (T, tol) in ((Float32, 1e-5), (Float64, 1e-12))
+        coords = initial_coordinates(T, 4096)
+        expected = track!(copy(coords), GPULattice(ring, beam; dtype=T))
+        device = CUDA.CuArray(coords)
+        CUDA.@sync track!(device, gpu_adapt(ring, beam, CUDA.CUDABackend(); dtype=T))
+        @test all(maximum(abs, Array(device) - expected; dims=1) .<= tol .* maximum(abs, expected; dims=1))
+    end
+end
+
 @testset "CUDA beam-beam" begin
     beam = Beam(3e9)
     # both signs of y, and both aspect ratios: wide, tall and round
