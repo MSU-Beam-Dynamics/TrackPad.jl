@@ -260,8 +260,8 @@ end
         M = zeros(6, 6)
         for j in 1:6
             e = SVector{6,Float64}(ntuple(k -> k == j ? 1.0 : 0.0, 6))
-            M[:, j] = (f(r + h * e, irho, e1, fint, gap, m, Val(sympl)) -
-                       f(r - h * e, irho, e1, fint, gap, m, Val(sympl))) / (2h)
+            M[:, j] = (f(r + h * e, irho, e1, fint, gap, m, beti_rf, Val(sympl)) -
+                       f(r - h * e, irho, e1, fint, gap, m, beti_rf, Val(sympl))) / (2h)
         end
         return M
     end
@@ -281,18 +281,18 @@ end
     # map at fixed momentum is bit-for-bit untouched, so linear optics — tunes,
     # Twiss, chromaticity, dispersion — cannot move.
     for m in (1, 2)
-        a = TrackPad.edge_fringe_entrance(r, irho, e1, fint, gap, m, Val(true))
-        b = TrackPad.edge_fringe_entrance(r, irho, e1, fint, gap, m, Val(false))
+        a = TrackPad.edge_fringe_entrance(r, irho, e1, fint, gap, m, beti_rf, Val(true))
+        b = TrackPad.edge_fringe_entrance(r, irho, e1, fint, gap, m, beti_rf, Val(false))
         @test a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4]
         @test a[6] == b[6]
         @test a[5] != b[5]
     end
     # Nothing to correct without a fringe integral: the maps are identical.
     for m in (0, 1)
-        @test TrackPad.edge_fringe_entrance(r, irho, e1, 0.0, gap, m, Val(true)) ==
-              TrackPad.edge_fringe_entrance(r, irho, e1, 0.0, gap, m, Val(false))
-        @test TrackPad.edge_fringe_exit(r, irho, e1, fint, 0.0, m, Val(true)) ==
-              TrackPad.edge_fringe_exit(r, irho, e1, fint, 0.0, m, Val(false))
+        @test TrackPad.edge_fringe_entrance(r, irho, e1, 0.0, gap, m, beti_rf, Val(true)) ==
+              TrackPad.edge_fringe_entrance(r, irho, e1, 0.0, gap, m, beti_rf, Val(false))
+        @test TrackPad.edge_fringe_exit(r, irho, e1, fint, 0.0, m, beti_rf, Val(true)) ==
+              TrackPad.edge_fringe_exit(r, irho, e1, fint, 0.0, m, beti_rf, Val(false))
     end
 
     # ... and the assembled element.

@@ -291,18 +291,12 @@ end
     return px_new, py_new, z_new
 end
 
-# Dipole edge fringe (Brown hard-edge model, method=1)
-@inline function _gpu_edge(x::T, px::T, y::T, py::T, d::T,
-                             irho::T, e::T, fint::T, gap::T) where T
-    fc = if fint > zero(T) && gap > zero(T)
-        se = sin(e); ce = cos(e)
-        irho * gap * fint * (one(T) + se*se) / ce
-    else
-        zero(T)
-    end
-    fx = irho * tan(e)
-    fy = irho * tan(e - fc / (one(T) + d))
-    return x, px + x*fx, y, py - y*fy
+# Dipole edge: the scalar maps, with the fringe model (1, 2 or 3) read from the
+# element's fringe slot.
+@inline function _gpu_edge(edge::F, x::T, px::T, y::T, py::T, z::T, d::T,
+                             irho::T, e::T, fint::T, gap::T, method::T, beti::T) where {F,T}
+    r = edge(SVector{6,T}(x, px, y, py, z, d), irho, e, fint, gap, unsafe_trunc(Int, method), beti)
+    return r[1], r[2], r[3], r[4], r[5]
 end
 
 # 4th-order Yoshida symplectic integrator — straight element
@@ -371,7 +365,7 @@ end
     px_n = (-x*H*Cn*Sn + xpr*Cn*Cn - y*H*Sn*Sn + ypr*Cn*Sn) / p_norm
     y_n  = -x*Cn*Sn - xpr*Sn*Sn/H + y*Cn*Cn + ypr*Cn*Sn/H
     py_n = ( x*H*Sn*Sn - xpr*Cn*Sn - y*Cn*Sn*H + ypr*Cn*Cn) / p_norm
-    z_n  = z - momentum_jacobian * L *
+    z_n  = z - _slip_dz(L, d, beti, momentum) - momentum_jacobian * L *
            (H*H*(x*x + y*y) + T(2)*H*(xpr*y - ypr*x) + xpr*xpr + ypr*ypr) / T(2)
     return x_n, px_n, y_n, py_n, z_n, d
 end
@@ -556,14 +550,16 @@ end
         fringe_x = @inbounds fparams[18,i]
 
         if fringe_e != zero(T)
-            x, px, y, py = _gpu_edge(x, px, y, py, d, irho, e1, fint1, gap)
+            x, px, y, py, z = _gpu_edge(edge_fringe_entrance, x, px, y, py, z, d,
+                                         irho, e1, fint1, gap, fringe_e, beti)
         end
         x, px, y, py, z, d = _gpu_symp4_bend(x, px, y, py, z, d, L, beti,
                                                pa0, pa1, pa2, pa3,
                                                pb0, pb1, pb2, pb3,
                                                irho, nsteps)
         if fringe_x != zero(T)
-            x, px, y, py = _gpu_edge(x, px, y, py, d, irho, e2, fint2, gap)
+            x, px, y, py, z = _gpu_edge(edge_fringe_exit, x, px, y, py, z, d,
+                                         irho, e2, fint2, gap, fringe_x, beti)
         end
 
     elseif etype == GPU_RFCAV
@@ -594,7 +590,7 @@ end
         p_norm = one(T) / momentum
         momentum_jacobian = (beti + d) * p_norm
         NormL  = L * p_norm
-        z  = z - momentum_jacobian * NormL * p_norm *
+        z  = z - _slip_dz(L, d, beti, momentum) - momentum_jacobian * NormL * p_norm *
                  (xkick*xkick/T(3) + ykick*ykick/T(3) +
                   px*px + py*py + px*xkick + py*ykick) / T(2)
         x  = x  + NormL * (px + xkick/T(2))

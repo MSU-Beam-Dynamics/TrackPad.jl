@@ -325,6 +325,19 @@ ring and is the floor of finite-difference `M56` (momentum compaction) at the
     return L * num / (pz * ((beti + δE) + beti * pz))
 end
 
+"""
+    _slip_dz(L, δE, beti, momentum)
+
+`_drift_dz` of a particle moving along the axis: the change of `z` over a
+reference length `L` from its velocity alone, `L[(1/β0 + δE)/(P/P0) − 1/β0]
+≈ L δE/(β0γ0)²`. The maps of the solenoid, corrector, linear bend and wiggler
+expand in the transverse momenta and collect the path length separately, so they
+have to subtract this term themselves. It vanishes for β0 = 1, which is why
+comparing with an ultrarelativistic code cannot reveal that it is missing.
+"""
+@inline _slip_dz(L::T, δE, beti::T, momentum) where T =
+    _drift_dz(L, zero(T), zero(T), δE, beti, momentum)
+
 @inline function drift6(r::SVector{6,S}, L::T, beti::T, ::Val{true}) where {T<:Real,S}
     # Exact longitudinal momentum for δE = (E-E0)/(P0*c).
     pz2 = one(T) + 2*r[6]*beti + r[6]^2 - r[2]^2 - r[4]^2
@@ -401,26 +414,29 @@ end
     iszero(fringecorr) && method != 2 && method != 3
 
 @inline function _edge_fy(r::SVector{6,S}, inv_rho::T, edge_angle::T,
-                          fringecorr::T, fx::T, method::Int, sgn::T) where {T<:Real,S}
-    d = one(T) + r[6]
+                          fringecorr::T, fx::T, method::Int, sgn::T, beti::T) where {T<:Real,S}
+    # The fringe models scale with the momentum: d = P/P0 = 1 + δP, and the
+    # derivative with respect to the stored δE carries dδP/dδE.
+    d = _momentum_norm(r[6], beti)
+    jacobian = (beti + r[6]) / d
     if method == 2
         u = edge_angle - fringecorr / d
         t = tan(u)
         sec2 = t * t + one(T)
         fy = inv_rho * t / d
-        return fy, inv_rho * (sec2 * fringecorr / d^3 - t / d^2), zero(T)
+        return fy, inv_rho * (sec2 * fringecorr / d^3 - t / d^2) * jacobian, zero(T)
     elseif method == 3
         u = edge_angle - fringecorr + sgn * r[2] / d
         t = tan(u)
         sec2 = t * t + one(T)
         fy = inv_rho * t
-        return fy, inv_rho * sec2 * (-sgn * r[2] / d^2), inv_rho * sec2 * (sgn / d)
+        return fy, inv_rho * sec2 * (-sgn * r[2] / d^2) * jacobian, inv_rho * sec2 * (sgn / d)
     else  # method 1 (Brown) and the fallback
         u = edge_angle - fringecorr / d
         t = tan(u)
         sec2 = t * t + one(T)
         fy = inv_rho * t
-        return fy, inv_rho * sec2 * fringecorr / d^2, zero(T)
+        return fy, inv_rho * sec2 * fringecorr / d^2 * jacobian, zero(T)
     end
 end
 
@@ -448,8 +464,8 @@ end
 end
 
 """
-    edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method) -> SVector{6,T}
-    edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method, Val(symplectic))
+    edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method, beti) -> SVector{6,T}
+    edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method, beti, Val(symplectic))
 
 Apply dipole edge focusing at the entrance face.
 
@@ -460,6 +476,7 @@ Apply dipole edge focusing at the entrance face.
 - `fint`: Fringe field integral
 - `gap`: Magnet gap
 - `method`: Fringe calculation method (0=none, 1=Brown, 2=SOLEIL, 3=THOMX)
+- `beti`: 1/β0, which turns the stored `δE` into the momentum the models use
 
 # Symplecticity
 
@@ -479,48 +496,48 @@ reduces to the momentum-independent `fx`. TrackPad includes them by default
 (`SYMPLECTIC_BEND_EDGE`). The correction is `O(y²)`, so it leaves the linear
 optics about `y = 0` — tunes, Twiss, chromaticity, dispersion — bit-for-bit
 unchanged, and only affects off-axis and long-term tracking. Pass
-`Val(false)` as a seventh argument for the AT-compatible map.
+`Val(false)` as the last argument for the AT-compatible map.
 """
 @inline function edge_fringe_entrance(r::SVector{6,S}, inv_rho::T, edge_angle::T,
-                                       fint::T, gap::T, method::Int) where {T<:Real,S}
-    return edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method,
+                                       fint::T, gap::T, method::Int, beti::T) where {T<:Real,S}
+    return edge_fringe_entrance(r, inv_rho, edge_angle, fint, gap, method, beti,
                                 Val(SYMPLECTIC_BEND_EDGE))
 end
 
 @inline function edge_fringe_entrance(r::SVector{6,S}, inv_rho::T, edge_angle::T,
-                                       fint::T, gap::T, method::Int,
+                                       fint::T, gap::T, method::Int, beti::T,
                                        sympl::Val) where {T<:Real,S}
     fringecorr = _edge_fringecorr(inv_rho, edge_angle, fint, gap, method)
     fx = inv_rho * tan(edge_angle)
     if _edge_is_simple(fringecorr, method)
         return SVector(r[1], r[2] + r[1] * fx, r[3], r[4] - r[3] * fx, r[5], r[6])
     end
-    fy, dfy_dd, dfy_dpx = _edge_fy(r, inv_rho, edge_angle, fringecorr, fx, method, one(T))
+    fy, dfy_dd, dfy_dpx = _edge_fy(r, inv_rho, edge_angle, fringecorr, fx, method, one(T), beti)
     return _edge_apply(r, fx, fy, dfy_dd, dfy_dpx, sympl)
 end
 
 """
-    edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method) -> SVector{6,T}
-    edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method, Val(symplectic))
+    edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method, beti) -> SVector{6,T}
+    edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method, beti, Val(symplectic))
 
 Apply dipole edge focusing at the exit face. Identical to
 [`edge_fringe_entrance`](@ref) except for the sign of the THOMX `px` term.
 """
 @inline function edge_fringe_exit(r::SVector{6,S}, inv_rho::T, edge_angle::T,
-                                   fint::T, gap::T, method::Int) where {T<:Real,S}
-    return edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method,
+                                   fint::T, gap::T, method::Int, beti::T) where {T<:Real,S}
+    return edge_fringe_exit(r, inv_rho, edge_angle, fint, gap, method, beti,
                             Val(SYMPLECTIC_BEND_EDGE))
 end
 
 @inline function edge_fringe_exit(r::SVector{6,S}, inv_rho::T, edge_angle::T,
-                                   fint::T, gap::T, method::Int,
+                                   fint::T, gap::T, method::Int, beti::T,
                                    sympl::Val) where {T<:Real,S}
     fringecorr = _edge_fringecorr(inv_rho, edge_angle, fint, gap, method)
     fx = inv_rho * tan(edge_angle)
     if _edge_is_simple(fringecorr, method)
         return SVector(r[1], r[2] + r[1] * fx, r[3], r[4] - r[3] * fx, r[5], r[6])
     end
-    fy, dfy_dd, dfy_dpx = _edge_fy(r, inv_rho, edge_angle, fringecorr, fx, method, -one(T))
+    fy, dfy_dd, dfy_dpx = _edge_fy(r, inv_rho, edge_angle, fringecorr, fx, method, -one(T), beti)
     return _edge_apply(r, fx, fy, dfy_dd, dfy_dpx, sympl)
 end
 
@@ -908,7 +925,9 @@ longitudinal update carries the opposite sign of JuTrack's because TrackPad's
         FY_Y += DUY * r[3] + U - nf * r[1] * DVY
     end
 
-    DEL = one(T) / (beti + r[6])
+    # The generating function is (px FX + py FY)/P with P = P/P0 the momentum, not
+    # the energy; dP/dδE = (1/β0 + δE)/P enters z.
+    DEL = one(T) / _momentum_norm(r[6], beti)
     MA = one(T) - FX_X * DEL
     MB = -FY_X * DEL
     MD = one(T) - FY_Y * DEL
@@ -918,7 +937,7 @@ longitudinal update carries the opposite sign of JuTrack's because TrackPad's
     y_new = r[3] - FY * DEL
     pxf = (MD * r[2] - MB * r[4]) / (MA * MD - MB * MC)
     pyf = (MA * r[4] - MC * r[2]) / (MA * MD - MB * MC)
-    z_new = r[5] + (pxf * FX + pyf * FY) * DEL * DEL
+    z_new = r[5] + (pxf * FX + pyf * FY) * (beti + r[6]) * DEL^3
     return SVector(x_new, pxf, y_new, pyf, z_new, r[6])
 end
 
@@ -1185,7 +1204,7 @@ function pass!(elem::Solenoid{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
         px_new = (-x * H * Cn * Sn + xpr * Cn * Cn - y * H * Sn * Sn + ypr * Cn * Sn) / p_norm
         y_new = -x * Cn * Sn - xpr * Sn * Sn / H + y * Cn * Cn + ypr * Cn * Sn / H
         py_new = (x * H * Sn * Sn - xpr * Cn * Sn - y * Cn * Sn * H + ypr * Cn * Cn) / p_norm
-        z_new = r[5] - momentum_jacobian * L *
+        z_new = r[5] - _slip_dz(L, r[6], beti, momentum) - momentum_jacobian * L *
                 (H * H * (x * x + y * y) +
                  2 * H * (xpr * y - ypr * x) + xpr * xpr + ypr * ypr) / 2
 
@@ -1221,7 +1240,7 @@ function pass!(elem::Corrector{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N
     p_norm = inv(momentum)
     momentum_jacobian = (beti + r[6]) * p_norm
     NormL = elem.L * p_norm
-    z_new = r[5] - momentum_jacobian * NormL * p_norm *
+    z_new = r[5] - _slip_dz(elem.L, r[6], beti, momentum) - momentum_jacobian * NormL * p_norm *
             (elem.xkick^2 / 3 + elem.ykick^2 / 3 +
              r[2]^2 + r[4]^2 + r[2] * elem.xkick + r[4] * elem.ykick) / 2
     x_new = r[1] + NormL * (r[2] + elem.xkick / 2)
@@ -1327,7 +1346,7 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
     
     # Apply entrance edge focusing
     if elem.fringe_bend_entrance != 0
-        r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance)
+        r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance, beti)
     end
 
     if !iszero(elem.fringe_quad_entrance)
@@ -1352,7 +1371,7 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
 
     # Apply exit edge focusing
     if elem.fringe_bend_exit != 0
-        r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit)
+        r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit, beti)
     end
     
     # Apply exit misalignment
@@ -1805,7 +1824,7 @@ function _pass_sbend_sc(elem::SBendSC{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if elem.fringe_bend_entrance != 0
-        r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance)
+        r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance, beti)
     end
     order = clamp(elem.max_order, 0, 3)
     mode = _check_radiation_mode(elem.rad)
@@ -1813,7 +1832,7 @@ function _pass_sbend_sc(elem::SBendSC{T,N}, r::SVector{6,S}, beti::T,
         (radctx === nothing ? throw(ArgumentError("radiation-enabled SBendSC requires linepass/track with a Beam")) :
          symplectic4_radiation_pass(r, elem.L, polynom_a, polynom_b, irho, order, elem.num_int_steps, radctx, mode))
     if elem.fringe_bend_exit != 0
-        r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit)
+        r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit, beti)
     end
 
     if !iszero(elem.r2)
@@ -1907,7 +1926,7 @@ end
     end
     longitudinal_increment -= ((L - MVD * M34) * y * y * G2 + ypr * ypr * (L + MVD * M34)) / 4
     longitudinal_increment -= M34 * M43 * y * ypr / 2
-    z_new = r[5] + momentum_jacobian * longitudinal_increment
+    z_new = r[5] - _slip_dz(L, r[6], beti, momentum) + momentum_jacobian * longitudinal_increment
 
     return SVector(x_new, px_new, y_new, py_new, z_new, r[6])
 end
@@ -1923,7 +1942,7 @@ function pass!(elem::LBend{T,N}, r::SVector{6,S}, beti::T=one(T),
         return _lost_coords(r, T)
     end
     irho = elem.angle / elem.L
-    r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.full_gap, 1)
+    r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.full_gap, 1, beti)
     r0 = r
     r = _lbend_body(r, elem.L, elem.K, elem.angle, elem.by_error, beti)
     if ctx !== nothing && !check_lost(r)
@@ -1932,7 +1951,7 @@ function pass!(elem::LBend{T,N}, r::SVector{6,S}, beti::T=one(T),
         pb = SVector{4,T}(irho * elem.by_error, elem.K, zero(T), zero(T))
         r = _radiate_slice(r, r0, zero(SVector{4,T}), pb, irho, 1, elem.L, ctx, mode, 1)
     end
-    r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.full_gap, 1)
+    r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.full_gap, 1, beti)
 
     if !iszero(elem.r2)
         r = elem.r2 * r
@@ -2205,7 +2224,7 @@ end
     px = r[2]
     y = r[3]
     py = r[4]
-    z = r[5]
+    z = r[5] - _slip_dz(dl, delta, beti, momentum)
 
     ay, aypx = _wig_kernel(_wig_ay_aypx, elem, SVector(x, px, y, py, z, delta), Zw, Aw, Po)
     px -= aypx

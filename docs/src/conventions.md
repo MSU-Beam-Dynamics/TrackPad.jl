@@ -255,13 +255,49 @@ of a ring without RF is species independent.
 The scalar CPU, packed GPU, and PolySeries implementations use the same
 conversion where each element is supported.
 
+A map that expands in the transverse momenta (`Solenoid`, `Corrector`, `LBend`,
+`Wiggler`) must also subtract the slip of an off-energy particle on the axis,
+
+```math
+\Delta z=-L\left(\frac{\beta_0^{-1}+\delta_E}{p}-\frac1{\beta_0}\right)
+\simeq\frac{L\,\delta_E}{(\beta_0\gamma_0)^2}.
+```
+
+It vanishes for ``\beta_0=1`` and its absence leaves the map symplectic, so
+neither JuTrack parity nor a symplecticity test can detect that it is missing.
+`test/verify_low_energy.jl` therefore compares every magnet with a direct
+integration of the Lorentz force.
+
+### [How low in energy](@id low_energy)
+
+The magnets and drifts have no lower energy limit: from 10 keV electrons to
+5 GeV, and for 400 MeV protons, they agree with the Lorentz force to roundoff, or,
+for the expanded models (`SBend`, `LBend`, `Solenoid`, `Corrector`), to
+``O(p_x^2,p_y^2)`` terms that do not depend on the energy. A low-energy beam
+usually has larger angles, so those terms can matter more there. What limits
+TrackPad at low energy is physics that other elements leave out:
+
+| element | left out | size | negligible (below about 1 %) for |
+|---|---|---|---|
+| `RFCavity` | transverse RF (de)focusing | ``\Delta p_x/x=\pi\,\hat qV\sin\phi/[mc^2(\beta\gamma)^3\lambda]`` | see below |
+| `RFCavity`, `AccelCavity` | transit-time factor, and its change with speed | ``\sin(\omega g/2\beta c)/(\omega g/2\beta c)`` over a gap ``g`` | `volt` must be the effective voltage; its change is negligible when ``\Delta\beta/\beta`` across the bunch and the cavity is |
+| `StrongThinGaussianBeam`, `StrongGaussianBeam` | finite speed of the beams | kick too small by ``(1+\beta_w\beta_s)/[\beta_w(\beta_w+\beta_s)]``, about ``1+1/2\gamma^2`` for equal beams | ``\gamma>8`` |
+| `LongitudinalRFMap` | second order in ``\delta_E`` | — | small ``\delta_E`` |
+| `LorentzBoost` | finite speed (Hirata's ultrarelativistic boost) | ``O(1/\gamma^2)`` | ``\gamma>10`` |
+
+For a 100 kV cavity at 500 MHz the first entry is a focal length of 2.4 m for an
+electron of 350 keV, 21 m at 1 MeV and 8 km at 10 MeV. Without such a cavity a
+350 keV line can be tracked; with one, trust TrackPad from ``\beta\gamma\gtrsim10``
+(5 MeV electrons, 9 GeV protons), or check the formula for the cavity at hand.
+Energies are not checked at run time.
+
 ### Dipole edge
 
 The AT-style edge is the thin kick ``p_x \mathrel{+}= f_x x``,
 ``p_y \mathrel{-}= f_y y``, i.e. the flow of
 ``H=-f_x x^2/2 + f_y y^2/2``. Every fringe model but Brown-without-integral
-makes ``f_y`` depend on momentum — ``1/(1+\delta_E)`` for Brown with a fringe
-integral and for SOLEIL, ``p_x/(1+\delta_E)`` for THOMX — so the map must also
+makes ``f_y`` depend on momentum — ``1/p``, ``p=P/P_0``, for Brown with a fringe
+integral and for SOLEIL, ``p_x/p`` for THOMX — so the map must also
 carry
 
 ```math
@@ -272,7 +308,7 @@ x \mathrel{+}= \frac{y^2}{2}\frac{\partial f_y}{\partial p_x}.
 
 AT and JuTrack omit both, which is the sole source of their edge
 non-symplecticity. `SYMPLECTIC_BEND_EDGE` is a compile-time constant (`true`)
-that includes them; `Val(false)` as a seventh argument to
+that includes them; `Val(false)` as the last argument to
 `edge_fringe_entrance`/`edge_fringe_exit` restores the AT map for cross-code
 comparison. Measured symplectic violation of the edge Jacobian at
 ``y\sim10^{-3}`` (finite-difference floor ``7.5\times10^{-12}``):
@@ -326,7 +362,8 @@ model-specific normalization audit:
 
 - the linearized drift `drift6(r, L, beti, Val(false))`, which deliberately uses
   the ultrarelativistic ``p\simeq1+\delta_E`` Hamiltonian;
-- the Brown/SOLEIL/THOMX bend fringe-field models; and
+- the Brown/SOLEIL/THOMX bend fringe-field models, as models of the field; their
+  momentum scaling is exact; and
 - synchrotron-radiation and other collective kicks (longitudinal wakes follow
   the normative convention below).
 

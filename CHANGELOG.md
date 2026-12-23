@@ -4,6 +4,26 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Off-energy particles slip in every magnet.** `Solenoid`, `Corrector`, `LBend`
+  (CPU and GPU where supported) and `Wiggler` kept the path length but left out
+  the velocity, `Δz ≈ L δE/(β0γ0)²`: 0.11 mm over 0.2 m at `δE = 1e-3` for a
+  350 keV electron, 0.19 mm for a 400 MeV proton, 2e-12 m for a 5 GeV electron.
+  Momentum compaction, slip factor and synchrotron motion of a low-energy line
+  or ring containing them change.
+- The dipole fringe models with a fringe integral (Brown, SOLEIL, THOMX) scaled with
+  `1 + δE`, and the hard-edge multipole fringes with `E/(P0c)`, instead of the
+  momentum `P/P0`: the latter made the fringe kick too small by `β0`. The internal
+  `edge_fringe_entrance`/`edge_fringe_exit` take `beti` after `method`.
+- The packed kernel applied Brown's edge to every bend whatever its
+  `fringe_bend_entrance`/`_exit` model, and left out the longitudinal term that makes
+  the edge symplectic. It now calls the scalar edge.
+- New `test/verify_low_energy.jl` compares every magnet with the Lorentz force from
+  10 keV to 5 GeV; the conventions page says what limits low-energy use.
+
 ## [0.2.0] — 2026-09-18
 
 First public release. Earlier development snapshots (0.1.0) were never
