@@ -76,7 +76,9 @@ otherwise). Build the `Wiggler` directly and substitute it.
 
 Normalized strengths `Kn1`, `Kn2`, `Kn3` and skew counterparts are accepted.
 Integrated forms such as `Kn2L` are divided by nonzero element length. Named
-`k2` and `k3` values are not factorial-scaled on import.
+`k2` and `k3` values are not factorial-scaled on import. A thin multipole keeps the
+integrated strengths (`Kn2L`, or `Kn2` times the length; without a length `Kn2` counts as
+integrated), divided by ``n!`` for `polynom_a`/`polynom_b`.
 
 With `strict=false`, an unsupported element is replaced by a drift and a warning
 is emitted. This mode is only for inspecting incomplete files, not physics
@@ -132,6 +134,10 @@ or reference-frame closure.
 Mapped element types include drifts, markers, monitors, quadrupoles,
 sextupoles, octupoles, `SBEND`, `RBEND`, RF and crab cavities, solenoids,
 kickers, thin multipoles, and marker-like `DIPEDGE`.
+
+`MULTIPOLE` takes `KNL` and `KSL` up to the octupole. Higher orders, and a dipole
+component (with which MAD-X can bend the reference orbit), are an error with
+`strict=true`; otherwise they are ignored and applied as a plain kick, with a warning.
 
 ### Unit Conversion
 

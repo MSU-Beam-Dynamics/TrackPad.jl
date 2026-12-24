@@ -1305,10 +1305,13 @@ function pass!(elem::ThinMultipole{T,N}, r::SVector{6,S}, beti::T=one(T)) where 
         r = elem.r1 * r
     end
     
-    # JuTrack thinMULTIPOLE uses an integrated-strength kick with unit kick length.
+    # The strengths are integrated, so the kick does not depend on the length: it
+    # acts in the middle, between two drifts.
     # NOTE: JuTrack's Float64 thin-multipole pass applies no fringe field even
     # though the struct carries FringeQuad flags; TrackPad mirrors that here.
+    iszero(elem.L) || (r = drift6(r, elem.L / 2, beti))
     r = strthinkick(r, elem.polynom_a, elem.polynom_b, one(T), elem.max_order)
+    iszero(elem.L) || (r = drift6(r, elem.L / 2, beti))
     
     # Apply exit misalignment
     if !iszero(elem.r2)

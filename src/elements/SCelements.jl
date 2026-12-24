@@ -410,10 +410,15 @@ function Adapt.adapt_structure(to, x::LBend)
           r_apertures=adapt(to, x.r_apertures), e_apertures=adapt(to, x.e_apertures))
 end
 
+# A change of reference frame moves no particle along the machine: a length would be
+# counted in `s` without being tracked.
+_require_zero_length(name, L) = iszero(L) || throw(ArgumentError(
+    "$name is a change of reference frame and has no length; put a Drift($L) next to it"))
+
 """
     Translation{T, N}
 
-Coordinate translation helper element.
+Coordinate translation helper element It has no length: `L` must be 0.
 """
 struct Translation{T, N} <: AbstractElement
     name::N
@@ -426,6 +431,7 @@ end
 function Translation(L;
                      name::Union{Symbol, String} = :TRANSLATION,
                      dx = 0.0, dy = 0.0, ds = 0.0)
+    _require_zero_length("Translation", L)
     T = _promote_element_type(L, dx, dy, ds)
     Translation{T, Symbol}(Symbol(name), T(L), T(dx), T(dy), T(ds))
 end
@@ -437,7 +443,7 @@ end
 """
     YRotation{T, N}
 
-Rotation-about-y helper element.
+Rotation-about-y helper element It has no length: `L` must be 0.
 """
 struct YRotation{T, N} <: AbstractElement
     name::N
@@ -448,6 +454,7 @@ end
 function YRotation(L;
                    name::Union{Symbol, String} = :YROTATION,
                    angle = 0.0)
+    _require_zero_length("YRotation", L)
     T = _promote_element_type(L, angle)
     YRotation{T, Symbol}(Symbol(name), T(L), T(angle))
 end

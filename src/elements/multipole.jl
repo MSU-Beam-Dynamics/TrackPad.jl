@@ -111,7 +111,10 @@ end
 """
     ThinMultipole{T, N}
 
-A thin multipole element.
+A thin multipole kick, built with `ThinMultipole(L, polynom_a, polynom_b; max_order)`.
+`polynom_a` and `polynom_b` are the *integrated* skew and normal coefficients of
+`x^n`, dipole first (MAD-X `KSL[n]/n!`, `KNL[n]/n!`), used up to `max_order`. A nonzero
+`L` drifts the particle by `L/2` on either side of the kick.
 """
 struct ThinMultipole{T, N} <: AbstractElement
     name::N

@@ -465,6 +465,21 @@ function _pals_strength(group, order::Int, len::Float64; skew::Bool=false)
     return Float64(integrated) / len
 end
 
+"""
+A `ThinMultipole` from integrated strengths in the MAD-X and PALS normalization, where
+order `n` stands for `K x^n/n!`.
+"""
+function _integrated_multipole(name, len, normal, skew; strict::Bool)
+    if any(!iszero, Iterators.drop(normal, 4)) || any(!iszero, Iterators.drop(skew, 4))
+        message = "multipole '$name' has components above the octupole"
+        strict && throw(ArgumentError("$message, which TrackPad does not support"))
+        @warn "$message; they are ignored"
+    end
+    coefficients(k) = [n <= length(k) ? Float64(k[n]) / factorial(n - 1) : 0.0 for n in 1:4]
+    return ThinMultipole(Float64(len), coefficients(skew), coefficients(normal);
+                         name=Symbol(name), max_order=3)
+end
+
 function _pals_bend_length(d, bp)
     haskey(d, "length") && return Float64(d["length"])
     angle = Float64(get(bp, "angle_ref", 0.0))
@@ -598,9 +613,14 @@ function _pals_build_element(name::String, d::Dict;
         ykick = Float64(_pals_get(kp, "Ks0", "vkick"; default=0.0))
         return VKicker(; name=Symbol(name), L=len, ykick=ykick)
     elseif k in ("MULTIPOLE", "THINMULTIPOLE")
-        pa = Float64[get(mmp, "Ks$(i-1)", 0.0) for i in 1:4]
-        pb = Float64[get(mmp, "Kn$(i-1)", 0.0) for i in 1:4]
-        return ThinMultipole(len, pa, pb; name=Symbol(name))
+        # KnNL is integrated. KnN is per length, or integrated if there is no length.
+        orders = [parse(Int, m.captures[1]) for m in
+                  (match(r"^K[ns](\d+)L?$", key) for key in keys(mmp)) if m !== nothing]
+        integrated(prefix, n) = haskey(mmp, "$prefix$(n)L") ? Float64(mmp["$prefix$(n)L"]) :
+            Float64(get(mmp, "$prefix$n", 0.0)) * (iszero(len) ? 1.0 : len)
+        top = maximum(orders; init=0)
+        return _integrated_multipole(name, len, [integrated("Kn", n) for n in 0:top],
+                                     [integrated("Ks", n) for n in 0:top]; strict=strict)
     elseif k == "BEAMBEAM"
         # Thin strong-beam kick. `amplitude = N r0_w q_w q_s / γ_w` is built from
         # the strong-beam particle count and charge in the file and the weak
@@ -991,6 +1011,17 @@ function _madx_parse_line_list!(s)
     return items
 end
 
+# An array value `{a, b, ...}`, as in `KNL := {0, 0.1}`.
+function _madx_parse_array!(s, vars)
+    values = Float64[]
+    _next!(s)
+    while !_done(s) && !(_peek(s) in ("}", ";"))
+        _peek(s) == "," ? _next!(s) : push!(values, _eval_expr!(s, vars))
+    end
+    _peek(s) == "}" && _next!(s)
+    return values
+end
+
 function _madx_parse_params!(s, vars)
     params = Dict{String,Any}()
     _peek(s) == "," && _next!(s)
@@ -1001,7 +1032,7 @@ function _madx_parse_params!(s, vars)
         _next!(s)
         if _peek(s) in ("=", ":=")
             _next!(s)
-            params[key] = _eval_expr!(s, vars)
+            params[key] = _peek(s) == "{" ? _madx_parse_array!(s, vars) : _eval_expr!(s, vars)
         else
             params[key] = true
         end
@@ -1290,12 +1321,16 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
         yk = kick != 0 ? kick : vkick
         return VKicker(; name=sname, L=L, ykick=yk)
     elseif mtype == "MULTIPOLE"
-        pb = Float64[Float64(get(p, "knl[$(i-1)]", 0.0)) for i in 1:4]
-        pa = Float64[Float64(get(p, "ksl[$(i-1)]", 0.0)) for i in 1:4]
-        return ThinMultipole(
-            L, pa, pb;
-            name=sname, steps...,
-        )
+        array(key) = (value = get(p, key, Float64[]); value isa AbstractVector ? value : Float64[value])
+        knl, ksl = array("knl"), array("ksl")
+        if any(!iszero, first(knl, 1)) || any(!iszero, first(ksl, 1))
+            # MAD-X can bend the reference orbit with it, which a kick does not.
+            message = "MAD-X multipole '$name' has a dipole component (KNL[0] or KSL[0])"
+            strict && throw(ArgumentError(
+                "$message; TrackPad has no thin bend. Pass strict=false to use a plain kick"))
+            @warn "$message; applied as a kick that does not bend the reference orbit"
+        end
+        return _integrated_multipole(name, L, knl, ksl; strict=strict)
     elseif mtype == "DIPEDGE"
         return Marker(; name=sname)
     else

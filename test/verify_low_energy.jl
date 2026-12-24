@@ -240,10 +240,22 @@ end
     rf = (volt=1e3, freq=5e8, energy=beam.energy)
     for elem in (Drift(L), Quadrupole(L, 0.0), Sextupole(L, 0.0), Octupole(L, 0.0), SBend(L, 0.0),
                  ExactSBend(L, 0.0), LBend(L, 0.0), Solenoid(L, 0.0), Corrector(L, 0.0, 0.0),
-                 RFCavity(L, 1e3, 5e8; energy=beam.energy), CrabCavity(L; rf...), AccelCavity(L; rf...),
+                 ThinMultipole(L, zeros(4), zeros(4)), RFCavity(L, 1e3, 5e8; energy=beam.energy),
+                 CrabCavity(L; rf...), AccelCavity(L; rf...),
                  Wiggler(L; lw=0.1, Bmax=1e-6, energy=beam.energy), DriftSC(L), QuadrupoleSC(L),
                  SextupoleSC(L), OctupoleSC(L), SBendSC(L, 0.0), Marker(), Patch())
         r = pass!(elem, SVector(0.0, 1e-3, 0.0, 0.0, 0.0, 0.0), 1 / beam.beta)
         @test r[1] / 1e-3 ≈ TrackPad.get_length(elem) atol = 1e-5
     end
+    # a thin multipole's strengths are integrated: the kick is the same at any length
+    pa, pb = [0.0, 0.02, -0.5, 8.0], [0.0, 0.1, 1.5, 10.0]
+    r, beti = SVector(2e-3, 1e-3, -1e-3, 5e-4, 1e-3, 1e-3), 1 / beam.beta
+    long, thin, half = ThinMultipole(L, pa, pb; max_order=3), ThinMultipole(0.0, pa, pb; max_order=3), Drift(L / 2)
+    expected = pass!(half, pass!(thin, pass!(half, r, beti), beti), beti)
+    @test pass!(long, r, beti) == expected
+    packed = track!(permutedims(Vector(r)), GPULattice(Lattice([long]), beam; dtype=Float64))
+    @test vec(packed) ≈ expected atol = 1e-17
+    # changes of reference frame have no length
+    @test_throws ArgumentError Translation(L; dx=1e-3)
+    @test_throws ArgumentError YRotation(L; angle=0.01)
 end

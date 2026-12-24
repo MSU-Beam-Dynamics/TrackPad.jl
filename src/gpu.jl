@@ -607,9 +607,15 @@ end
         pa2 = @inbounds fparams[4, i]; pa3 = @inbounds fparams[5, i]
         pb0 = @inbounds fparams[6, i]; pb1 = @inbounds fparams[7, i]
         pb2 = @inbounds fparams[8, i]; pb3 = @inbounds fparams[9, i]
+        if L != zero(T)
+            x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
+        end
         px, py = _gpu_strkick(px, py, x, y,
                                pa0, pa1, pa2, pa3,
                                pb0, pb1, pb2, pb3, one(T))
+        if L != zero(T)
+            x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
+        end
 
     elseif etype == GPU_BEAMBEAM
         # Same Bassetti-Erskine kernel as the scalar path (pure arithmetic).
@@ -723,6 +729,7 @@ function _gpu_fparams(::Type{T}, elem) where T
         fp[1] = T(elem.L);  fp[2] = T(elem.ks)
 
     elseif et == GPU_THIN
+        fp[1] = T(elem.L)
         for k in 1:4
             active = k - 1 <= elem.max_order
             fp[1+k] = active ? T(elem.polynom_a[k]) : zero(T)

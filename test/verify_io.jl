@@ -371,3 +371,50 @@ end
 
     rm(path; force=true)
 end
+
+# -Δpx + iΔpy = Σ (KNL[n] + i KSL[n]) (x + iy)^n / n!, the MAD-X and PALS definition
+multipole_kick(knl, ksl, x, y) =
+    sum((knl[n+1] + im * ksl[n+1]) * (x + im * y)^n / factorial(n) for n in 0:length(knl)-1)
+
+@testset "Imported thin multipoles have the strengths of the file" begin
+    knl, ksl = [0.0, 0.1, 3.0, 60.0], [0.0, 0.02, -1.0, 5.0]
+    x, y = 2e-3, 1e-3
+    r0 = SVector(x, 0.0, y, 0.0, 0.0, 0.0)
+    kick = multipole_kick(knl, ksl, x, y)
+    path = write_fixture("""
+    beam, particle=electron, energy=3.0;
+    k2l = 3.0;
+    m: multipole, knl:={0, 0.1, k2l, 6*10}, ksl={0, 0.02, -1.0, 5.0}, lrad=0.1;
+    q: quadrupole, l=0.2, k1=0.7;
+    transport: line=(m, q);
+    """)
+    lattice, _ = read_madx(path)
+    @test lattice[1] isa ThinMultipole && iszero(lattice[1].L)
+    r = pass!(lattice[1], r0, 1.0)
+    @test r[2] ≈ -real(kick) rtol = 1e-12
+    @test r[4] ≈ imag(kick) rtol = 1e-12
+    @test lattice[2].k1 == 0.7                         # what follows the arrays is read
+    rm(path; force=true)
+
+    for arrays in ("knl={0.01}", "ksl={0.01}", "knl={0,0,0,0,5.0}")
+        path = write_fixture("beam, particle=electron, energy=3.0;\nm: multipole, $arrays;\nt: line=(m);\n")
+        @test_throws ArgumentError read_madx(path)
+        lattice, _ = @test_logs (:warn,) read_madx(path; strict=false)
+        @test lattice[1] isa ThinMultipole
+        rm(path; force=true)
+    end
+
+    # PALS: integrated, per unit length, and integrated for want of a length
+    build(d) = TrackPad._pals_build_element("m", Dict{String,Any}("kind" => "Multipole", d...))
+    group(suffix, scale) = Dict{String,Any}(
+        "$p$n$suffix" => k[n+1] * scale for (p, k) in (("Kn", knl), ("Ks", ksl)) for n in 1:3)
+    for (len, strengths) in ((0.0, group("L", 1)), (0.0, group("", 1)), (0.4, group("L", 1)), (0.4, group("", 1 / 0.4)))
+        elem = build(["length" => len, "MagneticMultipoleP" => strengths])
+        @test elem.L == len
+        thin = ThinMultipole(0.0, elem.polynom_a, elem.polynom_b; max_order=elem.max_order)
+        r = pass!(thin, r0, 1.0)
+        @test r[2] ≈ -real(kick) rtol = 1e-12
+        @test r[4] ≈ imag(kick) rtol = 1e-12
+    end
+    @test_throws ArgumentError build(["MagneticMultipoleP" => Dict{String,Any}("Kn4L" => 1.0)])
+end

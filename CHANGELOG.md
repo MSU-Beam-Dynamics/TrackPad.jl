@@ -18,6 +18,12 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **MAD-X `MULTIPOLE` was imported with zero strengths**, without a warning: arrays such as
+  `KNL := {0, 0.1}` were not parsed. They are now, with the `1/n!` and all orders up to
+  the octupole that the kick needs; the PALS thin multipole had lost both, and ignored
+  `Kn1L`. Unsupported components are an error with `strict=true`.
+- `ThinMultipole` drifts over a nonzero length (CPU and GPU), and `Translation` and
+  `YRotation` reject one. All three counted it in the lattice without tracking it.
 - `AccelCavity` counted its length `L` in the lattice but did not drift over it. It is
   now drift-kick-drift like `RFCavity`; `L = 0` is unchanged.
 - **Off-energy particles slip in every magnet.** `Solenoid`, `Corrector`, `LBend`
