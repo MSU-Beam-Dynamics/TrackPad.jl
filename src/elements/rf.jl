@@ -42,7 +42,8 @@ const C_LIGHT = 2.99792458e8
     CrabCavity{T, N}
 
 Canonical crab cavity element. `energy` is the reference total energy in eV (pass `beam.energy`) and
-`charge` is the signed reference charge in elementary-charge units.
+`charge` is the signed reference charge in elementary-charge units. The kick acts in the
+middle of the length `L`, between two drifts, at the phase `phi - k z` that the particle has there.
 """
 struct CrabCavity{T, N} <: AbstractCavity
     name::N

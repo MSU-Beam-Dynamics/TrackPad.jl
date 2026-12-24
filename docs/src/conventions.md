@@ -823,6 +823,8 @@ do not run JuTrack: its side of every comparison is frozen in
   thereby reproduces PTC (`exact=true`) and MAD-X, which JuTrack and AT do not;
   `_curved_multipole_field(..., Val(false))` recovers their kick for
   comparison. Pure dipoles are unaffected and still agree to the bit.
+- **`CrabCavity`** takes the RF phase in the middle, where it kicks. JuTrack takes it at the
+  entrance, which is not symplectic for a cavity with a length.
 - **Dipole edges** carry the longitudinal term that makes the AT-style fringe
   map symplectic (`SYMPLECTIC_BEND_EDGE`); JuTrack and AT omit it.
 - **`Translation`** applies its longitudinal `ds` with the drift-consistent

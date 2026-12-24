@@ -2454,11 +2454,13 @@ function pass!(elem::CrabCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,
     volt = elem.volt * (one(T) + elem.errors[1])
     phi = elem.phi + elem.errors[2]
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
-    ang = -elem.k * r[5] + phi
 
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
     end
+    # The phase belongs to the middle, where the kick acts: with the `z` of the entrance
+    # the map is not symplectic.
+    ang = -elem.k * r[5] + phi
     kick = elem.charge * volt / p0c
     px_new = r[2] + kick * sin(ang)
     delta_new = r[6] - elem.k * kick * r[1] * cos(ang)
