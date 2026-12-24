@@ -1139,8 +1139,8 @@ Track an `N x 6` matrix of coordinates and an `N x 3` matrix of spins through a 
 [`GPULattice`](@ref), in place. Both live on the device of `gl`; build it with
 [`gpu_adapt`](@ref) from a `Beam` whose `anomaly` is known.
 
-The orbit is that of [`track!`](@ref)`(coords, gl)`, and the spin follows the same model as on
-the CPU for every element that the packed lattice supports, beam-beam lenses included.
+The orbit is that of [`track!`](@ref)`(coords, gl)` up to rounding, and the spin follows the same
+model as on the CPU for every element that the packed lattice supports, beam-beam lenses included.
 Radiation, and with it spin flips, is not available on the GPU.
 """
 function track_spin!(coords::AbstractMatrix{T}, spins::AbstractMatrix{T}, gl::GPULattice{T};

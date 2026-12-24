@@ -234,9 +234,11 @@ end
                            atol=T(single ? 6e-6 : 6e-13), label="$T orbit with spin")
         test_device_parity(Array(spins_device), spins; rtol=zero(T), atol=T(single ? 1e-3 : 1e-10),
                            label="$T spin")
-        # the orbit is the one without spin
+        # The orbit is the one without spin, up to rounding: the two kernels are compiled
+        # separately, and on an A100 they differ in the last digit.
         plain = CUDA.@sync track!(CUDA.CuArray(coords0), gl; nturns=3)
-        @test Array(plain) == Array(device)
+        test_device_parity(Array(device), Array(plain); rtol=100 * eps(T), atol=20 * eps(T),
+                           label="$T orbit with and without spin")
     end
 
     # invariant spin field of a ring with a vertical orbit

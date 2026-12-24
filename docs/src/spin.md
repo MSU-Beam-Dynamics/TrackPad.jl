@@ -74,7 +74,8 @@ on_orbit = closed_orbit_spin(ring, beam)               # on the CPU
 f = invariant_spin_field(gl, coords, on_orbit; nturns = 4096)
 ```
 
-The orbit is that of `track!(coords, gl)` and the spin model that of the CPU. The elements are those
+The orbit is that of `track!(coords, gl)`, on a GPU up to rounding because the two kernels are compiled
+separately, and the spin model is that of the CPU. The elements are those
 of [`GPULattice`](@ref), so there is no radiation on the GPU, and no spin flips. The number of turns
 for the invariant spin field is fixed there; `f.error` tells whether it was enough. `Float32`
 gives it to about 1e-4.

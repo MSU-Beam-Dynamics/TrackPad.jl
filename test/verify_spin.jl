@@ -578,7 +578,7 @@ end
     for (T, tolerance) in ((Float64, 1e-12), (Float32, 3e-5))
         packed = GPULattice(ring, beam; dtype=T)
         c, s = track_spin!(T.(coords), T.(spins), packed; nturns=5)
-        @test c == track!(T.(coords), packed; nturns=5)
+        @test c ≈ track!(T.(coords), packed; nturns=5) rtol = 100 * eps(T)
         c1, s1 = track_spin(ring, T.(coords), T.(spins), beam; nturns=5)
         @test s ≈ s1 atol = tolerance * sqrt(3n)
         @test all(i -> isapprox(norm(s[i, :]), 1; atol=20 * eps(T)), 1:n)
