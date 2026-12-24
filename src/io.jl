@@ -466,6 +466,26 @@ function _pals_strength(group, order::Int, len::Float64; skew::Bool=false)
 end
 
 """
+An `SBend` with the strengths `K1, K2, K3` and their skew counterparts, turned by `tilt`
+about the beam: it bends in the turned plane, and the reference frame is upright again
+behind it.
+"""
+function _imported_bend(name, L, angle, e1, e2, normal, skew, tilt; kwargs...)
+    coefficients(k) = [0.0, k[1], k[2] / 2, k[3] / 6]
+    pb, pa = coefficients(normal), coefficients(skew)
+    order = something(findlast(i -> !iszero(pa[i]) || !iszero(pb[i]), 1:4), 1) - 1
+    rotation = iszero(tilt) ? NamedTuple() : (r1=_frame_rotation(tilt), r2=_frame_rotation(-tilt))
+    return SBend(L, angle, e1, e2; name=Symbol(name), polynom_a=pa, polynom_b=pb,
+                 max_order=order, rotation..., kwargs...)
+end
+
+# Coordinates in a frame turned by `angle` about the beam, from x towards y.
+function _frame_rotation(angle)
+    c, s = cos(angle), sin(angle)
+    return [c 0 s 0 0 0; 0 c 0 s 0 0; -s 0 c 0 0 0; 0 -s 0 c 0 0; 0 0 0 0 1 0; 0 0 0 0 0 1.0]
+end
+
+"""
 A `ThinMultipole` from integrated strengths in the MAD-X and PALS normalization, where
 order `n` stands for `K x^n/n!`.
 """
@@ -519,6 +539,15 @@ function _pals_build_element(name::String, d::Dict;
     pp   = get(d, "PatchP",            Dict{String,Any}())
     k = uppercase(kind)
 
+    function unsupported(message)
+        strict && throw(ArgumentError("PALS $kind '$name': $message"))
+        @warn "PALS $kind '$name': $message; ignored"
+    end
+    for group in (mmp, bp), (key, value) in group
+        startswith(key, "tilt") && value isa Real && !iszero(value) &&
+            unsupported("$key is not supported")
+    end
+
     if k == "DRIFT"
         return Drift(len; name=Symbol(name))
     elseif k in ("MARKER", "INSTRUMENT", "MONITOR")
@@ -549,36 +578,21 @@ function _pals_build_element(name::String, d::Dict;
         k3s = _pals_strength(mmp, 3, len; skew=true)
         pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s / 6] : nothing
         return Octupole(len, k3; name=Symbol(name), polynom_a=pa, steps_kw...)
-    elseif k in ("BEND", "SBEND")
+    elseif k in ("BEND", "SBEND", "RBEND")
         angle = Float64(get(bp, "angle_ref", 0.0))
         e1    = Float64(get(bp, "e1",        0.0))
         e2    = Float64(get(bp, "e2",        0.0))
         fint1 = Float64(get(bp, "edge1_int", 0.0))
         fint2 = Float64(get(bp, "edge2_int", fint1))
         hgap  = Float64(get(bp, "hgap",      0.0))
-        k1    = _pals_strength(mmp, 1, len)
-        k1s   = _pals_strength(mmp, 1, len; skew=true)
-        pb    = k1 != 0 ? [0.0, k1, 0.0, 0.0] : nothing
-        pa    = k1s != 0 ? [0.0, k1s, 0.0, 0.0] : nothing
-        return SBend(len, angle, e1, e2; name=Symbol(name),
-                     fint1=fint1, fint2=fint2, gap=2*hgap,
-                     polynom_a=pa, polynom_b=pb,
-                     max_order=(k1 != 0 || k1s != 0) ? 1 : 0, steps_kw...)
-    elseif k == "RBEND"
-        angle = Float64(get(bp, "angle_ref", 0.0))
-        e1    = Float64(get(bp, "e1",        0.0))
-        e2    = Float64(get(bp, "e2",        0.0))
-        fint1 = Float64(get(bp, "edge1_int", 0.0))
-        fint2 = Float64(get(bp, "edge2_int", fint1))
-        hgap  = Float64(get(bp, "hgap",      0.0))
-        k1    = _pals_strength(mmp, 1, len)
-        k1s   = _pals_strength(mmp, 1, len; skew=true)
-        pb    = k1 != 0 ? [0.0, k1, 0.0, 0.0] : nothing
-        pa    = k1s != 0 ? [0.0, k1s, 0.0, 0.0] : nothing
-        return RBend(len, angle; name=Symbol(name),
-                     fint1=fint1, fint2=fint2, gap=2*hgap,
-                     polynom_a=pa, polynom_b=pb,
-                     max_order=(k1 != 0 || k1s != 0) ? 1 : 0, steps_kw...)
+        if k == "RBEND"
+            iszero(e1) && iszero(e2) || unsupported(
+                "e1 and e2 of an RBend are ambiguous; write a Bend with its full face angles")
+            e1 = e2 = angle / 2
+        end
+        strengths(skew) = Tuple(_pals_strength(mmp, n, len; skew=skew) for n in 1:3)
+        return _imported_bend(name, len, angle, e1, e2, strengths(false), strengths(true), 0.0;
+                              fint1=fint1, fint2=fint2, gap=2*hgap, steps_kw...)
     elseif k == "RFCAVITY"
         volt  = Float64(get(rfp, "voltage",   0.0))
         freq  = Float64(get(rfp, "frequency", 0.0))
@@ -711,7 +725,7 @@ function read_madx(filename::AbstractString;
     _madx_prescan_vars!(tokens, vars)   # second pass resolves forward refs
 
     type_defs  = Dict{String,Dict{String,Any}}()    # element name → params
-    line_defs  = Dict{String,Vector{Tuple{Int,String}}}()  # LINE name → [(n,elem)]
+    line_defs  = Dict{String,Vector{_MADXLineItem}}()
     sequences  = Dict{String,_MADXSequence}()
     use_period = Ref{String}("")
     use_is_periodic = Ref(false)
@@ -727,12 +741,8 @@ function read_madx(filename::AbstractString;
         lowercase(string(sequence))
     elseif !isempty(use_period[])
         use_period[]
-    elseif !isempty(sequences)
-        first(keys(sequences))
-    elseif !isempty(line_defs)
-        first(keys(line_defs))
     else
-        error("No sequence or LINE definition found in MAD-X file")
+        _madx_only_line(sequences, line_defs)
     end
 
     haskey(sequences, seq_name) || haskey(line_defs, seq_name) ||
@@ -783,6 +793,27 @@ function _madx_beam(beam_info;
     else
         return Beam(1.0e9; mass=beam_mass, charge=beam_charge)
     end
+end
+
+# An item of a LINE: a name or a parenthesized list, repeated `count` times.
+struct _MADXLineItem
+    count::Int
+    reversed::Bool
+    target::Union{String,Vector{_MADXLineItem}}
+end
+
+# The line to read when the file has no USE: the only one that is not part of another.
+function _madx_only_line(sequences, line_defs)
+    used = Set{String}()
+    collect_names(item::_MADXLineItem) =
+        item.target isa String ? push!(used, item.target) : foreach(collect_names, item.target)
+    foreach(items -> foreach(collect_names, items), values(line_defs))
+    foreach(seq -> foreach(p -> push!(used, p.name), seq.placements), values(sequences))
+    names = sort!([n for n in union(keys(sequences), keys(line_defs)) if !(n in used)])
+    isempty(names) && error("No sequence or LINE definition found in MAD-X file")
+    length(names) == 1 || throw(ArgumentError(
+        "the MAD-X file has no USE and several lines: pass sequence= one of $(join(names, ", "))"))
+    return only(names)
 end
 
 # ---- MAD-X sequence records ----
@@ -990,32 +1021,23 @@ function _madx_parse_def!(s, name, vars, type_defs, line_defs, sequences,
     _madx_consume_until_semi!(s)
 end
 
-# Parse a LINE item list: (elem1, 3*elem2, -elem3, ...)
-# Returns Vector{Tuple{Int,String}} where Int is repeat count.
+# Parse a LINE item list: (elem1, 3*elem2, -line3, -2*(elem4, elem5), ...)
 function _madx_parse_line_list!(s)
-    items = Tuple{Int,String}[]
+    items = _MADXLineItem[]
     _peek(s) == "(" && _next!(s)
     while !_done(s) && _peek(s) != ")" && _peek(s) != ";"
-        tok = _peek(s)
-        tok == "," && (_next!(s); continue)
-        _next!(s)  # consume first token
-        # Repetition:  n*elemname
-        if _peek(s) == "*"
-            n = tryparse(Int, tok)
-            n === nothing && (n = 1)
+        _peek(s) == "," && (_next!(s); continue)
+        reversed = _peek(s) == "-"
+        reversed && _next!(s)
+        count = 1
+        if s.pos < length(s.tokens) && s.tokens[s.pos+1] == "*"
+            count = something(tryparse(Int, _next!(s)), -1)
             _next!(s)   # consume *
-            ename = _next!(s)
-            push!(items, (n, ename))
-        # Negation:  -elemname  → still traverse, just reversed order
-        elseif tok == "-"
-            ename = _peek(s)
-            if !isempty(ename) && ename != "," && ename != ")"
-                _next!(s)
-                push!(items, (1, ename))
-            end
-        else
-            push!(items, (1, tok))
+            count >= 0 && _peek(s) != "-" || throw(ArgumentError(
+                "MAD-X LINE: repetition is written n*name or -n*name"))
         end
+        push!(items, _MADXLineItem(
+            count, reversed, _peek(s) == "(" ? _madx_parse_line_list!(s) : _next!(s)))
     end
     _peek(s) == ")" && _next!(s)
     return items
@@ -1117,8 +1139,8 @@ function _madx_parse_use!(s, use_period, use_is_periodic)
             val = _peek(s)
             if key in ("period", "sequence") && !isempty(val) &&
                (isletter(val[1]) || val[1] == '_')
-                isempty(use_period[]) && (use_period[] = val)
-                key == "period" && (use_is_periodic[] = true)
+                use_period[] = val                  # the last USE counts, as in MAD-X
+                use_is_periodic[] = key == "period"
                 _next!(s)
             else
                 _next!(s)  # skip value
@@ -1129,20 +1151,16 @@ function _madx_parse_use!(s, use_period, use_is_periodic)
 end
 
 # ---- LINE recursive expansion ----
-function _madx_expand_line(line_name, line_defs; _depth=0, _visited=Set{String}())
-    _depth > 200 && error("LINE expansion depth exceeded (circular reference?)")
-    line_name in _visited && error("Circular LINE reference: '$line_name'")
+# Names of the elements of a line in order. Reversing a line reverses the lines inside it
+# too (twice reversed is forward again); a single element is not changed by it.
+function _madx_expand_line(items::Vector{_MADXLineItem}, line_defs, reversed::Bool=false, depth::Int=0)
+    depth > 200 && error("LINE expansion depth exceeded (circular reference?)")
     result = String[]
-    push!(_visited, line_name)
-    for (count, ename) in line_defs[line_name]
-        if haskey(line_defs, ename)
-            sub = _madx_expand_line(ename, line_defs;
-                                    _depth=_depth+1,
-                                    _visited=copy(_visited))
-            for _ in 1:count; append!(result, sub); end
-        else
-            for _ in 1:count; push!(result, ename); end
-        end
+    for item in (reversed ? Iterators.reverse(items) : items)
+        inner = item.target isa String ? get(line_defs, item.target, nothing) : item.target
+        names = inner === nothing ? [item.target] :
+            _madx_expand_line(inner, line_defs, xor(reversed, item.reversed), depth + 1)
+        for _ in 1:item.count; append!(result, names); end
     end
     return result
 end
@@ -1191,6 +1209,8 @@ function _eval_base!(s, vars)
         _next!(s); return parse(Float64, tok)
     end
     name = _next!(s)
+    _peek(s) == "-" && s.pos < length(s.tokens) && s.tokens[s.pos+1] == ">" && throw(ArgumentError(
+        "MAD-X attribute access '$name->...' is not supported"))
     if _peek(s) == "("
         _next!(s)
         arg1 = _eval_expr!(s, vars)
@@ -1240,7 +1260,7 @@ function _madx_expand(name, sequences, line_defs, build; inside=String[])
         _madx_expand(n, sequences, line_defs, build; inside=inside) :
         AbstractElement[e for e in (build(n),) if e !== nothing]
     haskey(sequences, name) ||
-        return reduce(vcat, map(block, _madx_expand_line(name, line_defs)); init=AbstractElement[])
+        return reduce(vcat, map(block, _madx_expand_line(line_defs[name], line_defs)); init=AbstractElement[])
 
     seq = sequences[name]
     positions = _madx_positions(name, seq)
@@ -1304,11 +1324,13 @@ const _MADX_BASE_TYPES = Set(("DRIFT","MARKER","QUADRUPOLE","SEXTUPOLE","OCTUPOL
     "MULTIPOLE","DIPEDGE","MONITOR","INSTRUMENT","HMONITOR","VMONITOR","IP",
     "SEQUENCE","LINE","BEAM"))
 
-function _madx_resolve_base(type_name, type_defs)
+function _madx_resolve_base(type_name, type_defs, depth=0)
     uppercase(type_name) in _MADX_BASE_TYPES && return Dict{String,Any}()
     lname = lowercase(type_name)
-    haskey(type_defs, lname) && return type_defs[lname]
-    return Dict{String,Any}()
+    (haskey(type_defs, lname) && depth < 100) || return Dict{String,Any}()
+    parent = type_defs[lname]
+    ancestor = _madx_resolve_base(get(parent, "_type", ""), type_defs, depth + 1)
+    return isempty(ancestor) ? parent : merge(ancestor, parent, Dict("_type" => ancestor["_type"]))
 end
 
 # ---- MAD-X element builder ----
@@ -1349,42 +1371,56 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
     hkick  = Float64(get(p, "hkick",  0.0))
     vkick  = Float64(get(p, "vkick",  0.0))
     kick   = Float64(get(p, "kick",   0.0))
+    tilt   = Float64(get(p, "tilt",   0.0))
     sname  = Symbol(name)
 
+    # What the element cannot represent is an error, or a warning with strict=false.
+    function unsupported(message)
+        strict && throw(ArgumentError("MAD-X $(lowercase(mtype)) '$name': $message"))
+        @warn "MAD-X $(lowercase(mtype)) '$name': $message; ignored"
+    end
+    reject(keys...) = for key in keys
+        any(!iszero, get(p, key, 0.0)) && unsupported("$(uppercase(key)) is not supported")
+    end
+    # Strengths (K + iKs) of order n in a magnet turned by TILT about the beam.
+    turned(n, normal, skew) = reim((normal + im * skew) * cis(-(n + 1) * tilt))
+
     if mtype in ("DRIFT", "INSTRUMENT", "MONITOR", "HMONITOR", "VMONITOR")
-        return L > 0 ? Drift(L; name=sname) : Marker(; name=sname)
+        return iszero(L) ? Marker(; name=sname) : Drift(L; name=sname)
     elseif mtype in ("MARKER", "IP")
         return Marker(; name=sname)
     elseif mtype == "QUADRUPOLE"
-        pa = k1s != 0 ? [0.0, k1s, 0.0, 0.0] : nothing
+        kn, ks1 = turned(1, k1, k1s)
+        pa = ks1 != 0 ? [0.0, ks1, 0.0, 0.0] : nothing
         return Quadrupole(
-            L, k1;
+            L, kn;
             name=sname, polynom_a=pa, steps...,
         )
     elseif mtype == "SEXTUPOLE"
-        pa = k2s != 0 ? [0.0, 0.0, k2s / 2, 0.0] : nothing     # polynom_a holds K/n!
+        kn, ks2 = turned(2, k2, k2s)
+        pa = ks2 != 0 ? [0.0, 0.0, ks2 / 2, 0.0] : nothing     # polynom_a holds K/n!
         return Sextupole(
-            L, k2;
+            L, kn;
             name=sname, polynom_a=pa, steps...,
         )
     elseif mtype == "OCTUPOLE"
-        pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s / 6] : nothing
+        kn, ks3 = turned(3, k3, k3s)
+        pa = ks3 != 0 ? [0.0, 0.0, 0.0, ks3 / 6] : nothing
         return Octupole(
-            L, k3;
+            L, kn;
             name=sname, polynom_a=pa, steps...,
         )
-    elseif mtype == "SBEND"
-        pb = k1 != 0 ? [0.0, k1, 0.0, 0.0] : nothing
-        pa = k1s != 0 ? [0.0, k1s, 0.0, 0.0] : nothing
-        return SBend(L, angle, e1, e2; name=sname,
-                     fint1=fint, fint2=fint2, gap=gap,
-                     polynom_a=pa, polynom_b=pb, steps...)
-    elseif mtype == "RBEND"
-        arc_length = iszero(angle) ? L : L * angle / (2sin(angle / 2))
-        return RBend(
-            arc_length, angle;
-            name=sname, fint1=fint, fint2=fint2, gap=gap, steps...,
-        )
+    elseif mtype in ("SBEND", "RBEND")
+        reject("k0s", "h1", "h2")
+        arc = mtype == "SBEND" || iszero(angle) ? L : L * angle / (2sin(angle / 2))
+        k0 = Float64(get(p, "k0", 0.0))
+        iszero(k0) || any(length -> isapprox(k0, angle / length; rtol=1e-6), (arc, L)) ||
+            unsupported("K0 differs from ANGLE/L")
+        # The pole faces of an RBEND are parallel; E1 and E2 are added to that.
+        face = mtype == "RBEND" ? angle / 2 : 0.0
+        return _imported_bend(sname, arc, angle, e1 + face, e2 + face,
+                              (k1, k2, k3), (k1s, k2s, k3s), tilt;
+                              fint1=fint, fint2=fint2, gap=gap, steps...)
     elseif mtype == "RFCAVITY"
         return RFCavity(
             L, volt, freq, lag_m;
@@ -1392,6 +1428,7 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
             charge=Float64(beam_charge),
         )
     elseif mtype == "CRABCAVITY"
+        reject("tilt")
         phi = lag_c * 2π
         return CrabCavity(
             L; name=sname, volt=volt, freq=freq,
@@ -1399,18 +1436,18 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
             charge=Float64(beam_charge),
         )
     elseif mtype == "SOLENOID"
+        iszero(L) && reject("ksi")
         return Solenoid(L, ks; name=sname)
-    elseif mtype == "KICKER"
-        return Corrector(L, hkick, vkick; name=sname)
-    elseif mtype == "HKICKER"
-        xk = kick != 0 ? kick : hkick
-        return HKicker(; name=sname, L=L, xkick=xk)
-    elseif mtype == "VKICKER"
-        yk = kick != 0 ? kick : vkick
-        return VKicker(; name=sname, L=L, ykick=yk)
+    elseif mtype in ("KICKER", "HKICKER", "VKICKER")
+        reject("sinkick")
+        xk = mtype == "VKICKER" ? 0.0 : mtype == "HKICKER" && kick != 0 ? kick : hkick
+        yk = mtype == "HKICKER" ? 0.0 : mtype == "VKICKER" && kick != 0 ? kick : vkick
+        xk, yk = reim((xk + im * yk) * cis(tilt))
+        return Corrector(L, xk, yk; name=sname)
     elseif mtype == "MULTIPOLE"
         array(key) = (value = get(p, key, Float64[]); value isa AbstractVector ? value : Float64[value])
         knl, ksl = array("knl"), array("ksl")
+        reject("angle")
         if any(!iszero, first(knl, 1)) || any(!iszero, first(ksl, 1))
             # MAD-X can bend the reference orbit with it, which a kick does not.
             message = "MAD-X multipole '$name' has a dipole component (KNL[0] or KSL[0])"
@@ -1418,8 +1455,11 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
                 "$message; TrackPad has no thin bend. Pass strict=false to use a plain kick"))
             @warn "$message; applied as a kick that does not bend the reference orbit"
         end
-        return _integrated_multipole(name, L, knl, ksl; strict=strict)
+        padded(k) = [k; zeros(max(length(knl), length(ksl)) - length(k))]
+        strengths = [turned(n - 1, kn, ks) for (n, (kn, ks)) in enumerate(zip(padded(knl), padded(ksl)))]
+        return _integrated_multipole(name, L, first.(strengths), last.(strengths); strict=strict)
     elseif mtype == "DIPEDGE"
+        reject("h")
         return Marker(; name=sname)
     else
         strict && throw(ArgumentError(
@@ -1588,10 +1628,12 @@ function _pals_element_definition(elem::SBend)
         "length" => Float64(elem.L),
         "BendP" => bend,
     )
-    if !iszero(elem.polynom_b[2]) || !iszero(elem.polynom_a[2])
-        definition["MagneticMultipoleP"] =
-            _pals_multipole_group(elem.polynom_b[2], elem.polynom_a[2], 1)
+    strengths = Dict{String,Any}()
+    for n in 1:min(elem.max_order, 3)
+        normal, skew = factorial(n) * elem.polynom_b[n+1], factorial(n) * elem.polynom_a[n+1]
+        iszero(normal) && iszero(skew) || merge!(strengths, _pals_multipole_group(normal, skew, n))
     end
+    isempty(strengths) || (definition["MagneticMultipoleP"] = strengths)
     return definition
 end
 

@@ -117,9 +117,14 @@ alignment, radiation, or advanced-element field.
 lat, beam = read_madx("model.madx"; sequence="ring")
 ```
 
-The built-in reader is a compact importer for `LINE` models and simple
-sequences. It supports element definitions, nested lines, integer repetition,
-basic arithmetic, common mathematical functions, `BEAM`, and `USE`.
+The built-in reader is a compact importer for `LINE` models and
+sequences. It supports element definitions, classes derived from other classes, nested and
+reversed lines (`-line`, `2*line`, `-2*(a, b)`), basic arithmetic, common mathematical
+functions, `BEAM`, and `USE`. It does not support `name->attribute`, macros, or commands that
+edit a sequence.
+
+The line of the last `USE` is read, or the one named by `sequence`. A file without `USE` must
+have a single line that is not part of another.
 
 `USE, PERIOD=...` marks the result periodic. Otherwise the result is an open
 line unless explicitly overridden:
@@ -134,7 +139,14 @@ or reference-frame closure.
 
 Mapped element types include drifts, markers, monitors, quadrupoles,
 sextupoles, octupoles, `SBEND`, `RBEND`, RF and crab cavities, solenoids,
-kickers, thin multipoles, and marker-like `DIPEDGE`.
+kickers, and thin multipoles.
+
+`TILT` turns the strengths of a straight magnet or kicker into normal and skew parts. A tilted
+bend keeps its strengths and gets rotations at its two ends (`r1`, `r2`), which the GPU path
+does not support. The `E1` and `E2` of an `RBEND` are added to half its angle. An attribute
+that changes the optics and has no counterpart is an error with `strict=true` and ignored
+with a warning otherwise: `K0` different from `ANGLE/L`, `K0S`, `H1`, `H2`, `TILT` of a crab
+cavity, `KSI` of a thin solenoid, `SINKICK`, and a `DIPEDGE` with an `H`.
 
 A `SEQUENCE` becomes its elements with drifts (`drift_1`, ...) in the space between them, so
 the lattice has the length `L` of the sequence. `AT`, `FROM`, `REFER`, `REFPOS` and nested

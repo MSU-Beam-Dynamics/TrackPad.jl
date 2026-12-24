@@ -18,6 +18,18 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **`read_madx` ignored attributes without a warning.** Now read: `K1`, `K2`, `E1`, `E2` of an
+  `RBEND`, `K2` of an `SBEND`, and `TILT` of magnets and kickers. `-line` reverses a line,
+  parenthesized groups and `-n*name` are understood, classes may be derived from classes, and a
+  negative drift is kept. An error with `strict=true`, a warning otherwise: `K0` different from
+  `ANGLE/L`, `K0S`, `H1`, `H2`, `TILT` of a crab cavity, `ANGLE` of a multipole, `KSI` of a
+  thin solenoid, `SINKICK`, and a `DIPEDGE` with an `H`, which used to become a marker.
+  `name->attribute` is an error; it used to count as 0.
+- `read_madx` picked an arbitrary line of a file without `USE`. It takes the one line that is
+  not part of another, and asks for `sequence=` if there are several. Of several `USE`
+  statements the last counts, as in MAD-X.
+- `read_pals` and `write_pals` keep the sextupole and octupole of a bend. A tilt, and face
+  angles of an `RBend`, are errors with `strict=true`; both were ignored.
 - **`read_madx` dropped the drifts of a `SEQUENCE`**: only the elements were kept, so
   the lattice was shorter than the machine and its optics wrong. The space between
   the elements is now filled, with `L`, `REFER`, `FROM`, `REFPOS` and nested sequences

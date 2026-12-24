@@ -538,3 +538,124 @@ end
     end
     rm(path; force=true); rm(pals; force=true)
 end
+
+@testset "MAD-X attributes that turn or reshape a magnet" begin
+    # MAD-X 5.09.03. Rows 1-4 and columns 1, 2, 3, 4, 6 of the matrix from TWISS, and the
+    # orbit from x = 1 mm, px = 2e-4, y = 0.5 mm, py = -1e-4 from PTC
+    # (exact=false). The orbit is what shows K2, K3 and the kicks; in the bends, PTC, TWISS
+    # and `SBend` differ by a few 1e-8 in the terms of second order.
+    drift = [1 0.2 0 0 0; 0 1 0 0 0; 0 0 1 0.2 0; 0 0 0 1 0]
+    cases = (
+        ("quadrupole, l=0.3, k1=1.2, k1s=0.2, tilt=0.3",
+         [0.950847945 0.295064909 -0.023063441 -0.0023063 0; -0.324372342 0.950847945 -0.153766513 -0.023063441 0;
+          -0.023063441 -0.0023063 1.050151062 0.304995032 0; -0.153766513 -0.023063441 0.337692532 1.050151062 0],
+         [9.985598360084e-04, -2.087796653035e-04, 4.710513269743e-04, -9.454804187635e-05], 2e-9),
+        ("sextupole, l=0.2, k2=80, k2s=30, tilt=0.3", drift,
+         [1.038986478867e-03, 1.897455883112e-04, 4.803873538667e-04, -9.620105314460e-05], 2e-9),
+        ("octupole, l=0.2, k3=30000, k3s=9000, tilt=0.3", drift,
+         [1.039865460869e-03, 1.986281364219e-04, 4.800650652577e-04, -9.936301294272e-05], 2e-9),
+        ("multipole, knl:={0,0.1,8,3000}, ksl:={0,0.03,-5,900}, tilt=0.3",
+         [1 0 0 0 0; -0.099472836 1 -0.031704179 0 0; 0 0 1 0 0; -0.031704179 0 0.099472836 1 0],
+         [1.0e-03, 7.894536358285e-05, 5.0e-04, -8.461670031845e-05], 1e-12),
+        ("kicker, l=0.2, hkick=1e-3, vkick=5e-4, tilt=0.3", nothing,
+         [1.120757638579e-03, 1.007576385795e-03, 5.573188451224e-04, 6.731884512241e-04], 1e-12),
+        ("hkicker, l=0.2, kick=1e-3, tilt=0.3", nothing,
+         [1.135533648913e-03, 1.155336489126e-03, 5.095520206661e-04, 1.955202066613e-04], 1e-12),
+        ("vkicker, l=0.2, kick=1e-3, tilt=0.3", nothing,
+         [1.010447979334e-03, -9.552020666134e-05, 5.755336489126e-04, 8.553364891256e-04], 1e-12),
+        ("sbend, l=1, angle=0.1, k1=0.3, k2=5, e1=0.02, e2=0.03, tilt=0.3",
+         [0.877133181 0.958003598 -0.084929112 -0.028691488 0.04654553;
+          -0.237627776 0.877908146 -0.169234896 -0.084364144 0.090813368;
+          -0.084929112 -0.028691488 1.125414258 1.041880062 0.01439822;
+          -0.169234896 -0.084364144 0.257112148 1.124537601 0.028091867],
+         [1.027563482105e-03, -1.412749506319e-04, 3.677721379891e-04, -1.702445329935e-04], 5e-8),
+        ("rbend, l=1, angle=0.1, k1=0.3, k2=5, e1=0.02, e2=0.03, fint=0.5, hgap=0.02",
+         [0.855498808 0.949483441 0 0 0.048740893; -0.281527031 0.856453263 0 0 0.095299387;
+          0 0 1.146764117 1.051236292 0; 0 0 0.298559914 1.145708169 0],
+         [1.044348416778e-03, -1.123345951051e-04, 4.695354629616e-04, 3.730727834369e-05], 5e-8),
+        ("rbend, l=1, angle=-0.1, k1=0.3, e1=0.02",
+         [0.851692439 0.949483441 0 0 -0.048740893; -0.287525482 0.853593719 0 0 -0.095152595;
+          0 0 1.150765773 1.051236292 0; 0 0 0.306153305 1.14866074 0],
+         [1.041589126964e-03, -1.168067384342e-04, 4.702592574544e-04, 3.821057831153e-05], 5e-8),
+        ("solenoid, l=0.4, ks=0.5",
+         [0.990033289 0.397338662 0.099334665 0.039866844 0; -0.024833666 0.990033289 -0.002491678 0.099334665 0;
+          -0.099334665 -0.039866844 0.990033289 0.397338662 0; 0.002491678 -0.099334665 -0.024833666 0.990033289 0],
+         [1.115181669506e-03, 1.619936860101e-04, 3.479747440403e-04, -1.287954173764e-04], 1e-12),
+    )
+    read_one(definition; kwargs...) = mktemp() do path, io
+        write(io, "beam, particle=electron, energy=3;\ne: $definition;\nt: line=(e);\n"); close(io)
+        read_madx(path; kwargs...)
+    end
+    for (definition, matrix, orbit, atol) in cases
+        lattice, beam = read_one(definition; num_int_steps=40)
+        if matrix !== nothing
+            @test transfer_map(lattice, beam)[1:4, [1, 2, 3, 4, 6]] ≈ matrix atol = 1e-8
+        end
+        r = linepass(lattice, SVector(1e-3, 2e-4, 5e-4, -1e-4, 0.0, 0.0), beam)
+        @test r[SVector(1, 2, 3, 4)] ≈ orbit atol = atol
+    end
+
+    # what has no counterpart is an error, or a warning with strict=false
+    for definition in ("sbend, l=1, angle=0.1, k0=0.11", "sbend, l=1, angle=0.1, h1=0.5",
+                       "dipedge, h=0.1, e1=0.05", "crabcavity, l=0.1, volt=1, freq=400, tilt=1.57",
+                       "multipole, knl={0,0.1}, angle=0.01", "solenoid, l=0, ks=0.1, ksi=0.02")
+        @test_throws ArgumentError read_one(definition)
+        @test_logs (:warn,) match_mode=:any read_one(definition; strict=false)
+    end
+    lattice, _ = read_one("sbend, l=1, angle=0.1, k0=0.1")          # K0 = ANGLE/L says nothing new
+    @test lattice[1] isa SBend
+    lattice, _ = read_one("drift, l=-0.2")
+    @test lattice[1].L == -0.2
+end
+
+@testset "MAD-X lines: reversal, repetition and the choice of line" begin
+    names(text; kwargs...) = mktemp() do path, io
+        write(io, "beam, particle=electron, energy=3;\na: marker; b: marker; c: marker;\n" * text); close(io)
+        lattice, _ = read_madx(path; kwargs...)
+        join((String(e.name) for e in lattice.elements), " ")
+    end
+    # the order MAD-X 5.09.03 gives
+    for (text, order) in (("s: line=(a,b,c); t: line=(-s);", "c b a"),
+                          ("s: line=(a,b); u: line=(s,c); t: line=(-u);", "c b a"),
+                          ("s: line=(a,b); u: line=(-s,c); t: line=(-u);", "c a b"),
+                          ("s: line=(a,b); t: line=(2*s,c);", "a b a b c"),
+                          ("s: line=(a,b); t: line=(-2*s,c);", "b a b a c"),
+                          ("t: line=(2*(a,b),c);", "a b a b c"),
+                          ("t: line=(-(a,b),c);", "b a c"),
+                          ("t: line=(a,-b,c);", "a b c"))
+        @test names(text) == order
+    end
+    two = "s: line=(a,b); t: line=(c);"
+    @test_throws ArgumentError names(two)                           # which one?
+    @test names(two; sequence="s") == "a b"
+    @test names(two * " use, sequence=s; use, sequence=t;") == "c"  # the last USE counts
+
+    mktemp() do path, io                                            # classes of classes, q->l
+        write(io, """
+        beam, particle=electron, energy=3;
+        mq: quadrupole, l=0.3; mqf: mq, k1=1.1; q1: mqf;
+        t: line=(q1);
+        """); close(io)
+        lattice, _ = read_madx(path)
+        @test lattice[1] isa Quadrupole && lattice[1].L == 0.3 && lattice[1].k1 == 1.1
+        write(path, "beam, particle=electron, energy=3;\nq: quadrupole, l=0.3;\nd: drift, l=q->l;\nt: line=(q,d);\n")
+        @test_throws ArgumentError read_madx(path)
+    end
+end
+
+@testset "PALS bends keep their sextupole and octupole" begin
+    beam = Beam(3e9)
+    bend = SBend(1.0, 0.1, 0.02, 0.03; polynom_b=[0.0, 0.3, 2.5, 10.0], polynom_a=[0.0, 0.1, -1.5, 5.0], max_order=3)
+    path = tempname() * ".yaml"
+    write_pals(path, Lattice([bend]); beam=beam)
+    restored, _ = read_pals(path)
+    @test restored[1].polynom_b ≈ bend.polynom_b
+    @test restored[1].polynom_a ≈ bend.polynom_a
+    @test restored[1].max_order == 3
+    rm(path; force=true)
+    build(d; kwargs...) = TrackPad._pals_build_element("b", Dict{String,Any}(d...); kwargs...)
+    body(extra...) = Dict{String,Any}("angle_ref" => 0.1, extra...)
+    @test_throws ArgumentError build(["kind" => "Bend", "length" => 1.0, "BendP" => body("tilt_ref" => 0.2)])
+    @test_throws ArgumentError build(["kind" => "RBend", "length" => 1.0, "BendP" => body("e1" => 0.02)])
+    @test build(["kind" => "RBend", "length" => 1.0, "BendP" => body()]).e1 == 0.05
+end
