@@ -191,7 +191,8 @@ end
         J = zeros(6, 6)
         for i in (1, 3, 5); J[i, i+1] = 1; J[i+1, i] = -1; end
         accel = AccelCavity(0.0; volt=1e5, freq=freq, phis=0.4, energy=beam.energy, charge=-1.0)
-        for elem in (cavity(), cavity(L=0.1), accel)
+        long_accel = AccelCavity(0.1; volt=1e5, freq=freq, phis=0.4, energy=beam.energy, charge=-1.0)
+        for elem in (cavity(), cavity(L=0.1), accel, long_accel)
             M = hcat((begin
                 e = SVector{6}(ntuple(i -> i == j ? 1e-5 : 0.0, 6))
                 (pass!(elem, r + e, beti) - pass!(elem, r - e, beti)) / 2e-5
@@ -207,10 +208,16 @@ end
     end
 
     @testset "AccelCavity has the kick of RFCavity" begin
-        accel = AccelCavity(0.0; volt=1e5, freq=freq, phis=0.4, energy=beam.energy)
-        rf = RFCavity(0.0, 1e5, freq; philag=-0.4 - pi, energy=beam.energy)
+        accel(L; phis=0.4) = AccelCavity(L; volt=1e5, freq=freq, phis=phis, energy=beam.energy)
+        rf(L; phis=0.4) = RFCavity(L, 1e5, freq; philag=-phis - pi, energy=beam.energy)
         reference_gain = 1e5 / p0c(beam) * sin(0.4)
-        @test pass!(accel, r, beti) ≈ pass!(rf, r, beti) - SVector(0, 0, 0, 0, 0, reference_gain) atol = 1e-14
+        @test pass!(accel(0.0), r, beti) ≈
+              pass!(rf(0.0), r, beti) - SVector(0, 0, 0, 0, 0, reference_gain) atol = 1e-14
+        # its length is a drift around the kick: the same element at phis = 0
+        @test pass!(accel(0.3; phis=0.0), r, beti) ≈ pass!(rf(0.3; phis=0.0), r, beti) atol = 1e-14
+        half = Drift(0.15)
+        @test pass!(accel(0.3), r, beti) ==
+              pass!(half, pass!(accel(0.0), pass!(half, r, beti), beti), beti)
     end
 
     @testset "packed kernel, Taylor map" begin
@@ -224,5 +231,19 @@ end
         map6 = tpsa_map(line, beam; order=1, closed_orbit=orbit)
         M = [element(map6[i], [Int(m == j) for m in 1:6]) for i in 1:6, j in 1:6]
         @test M ≈ transfer_map(line, beam; reference=SVector{6}(orbit)) atol = 1e-7
+    end
+end
+
+# An element counts `get_length` metres in `s`, so it has to move a particle that far.
+@testset "Elements drift over the length they declare" begin
+    L, beam = 0.4, Beam(3e9)
+    rf = (volt=1e3, freq=5e8, energy=beam.energy)
+    for elem in (Drift(L), Quadrupole(L, 0.0), Sextupole(L, 0.0), Octupole(L, 0.0), SBend(L, 0.0),
+                 ExactSBend(L, 0.0), LBend(L, 0.0), Solenoid(L, 0.0), Corrector(L, 0.0, 0.0),
+                 RFCavity(L, 1e3, 5e8; energy=beam.energy), CrabCavity(L; rf...), AccelCavity(L; rf...),
+                 Wiggler(L; lw=0.1, Bmax=1e-6, energy=beam.energy), DriftSC(L), QuadrupoleSC(L),
+                 SextupoleSC(L), OctupoleSC(L), SBendSC(L, 0.0), Marker(), Patch())
+        r = pass!(elem, SVector(0.0, 1e-3, 0.0, 0.0, 0.0, 0.0), 1 / beam.beta)
+        @test r[1] / 1e-3 ≈ TrackPad.get_length(elem) atol = 1e-5
     end
 end

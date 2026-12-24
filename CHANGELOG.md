@@ -18,6 +18,8 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- `AccelCavity` counted its length `L` in the lattice but did not drift over it. It is
+  now drift-kick-drift like `RFCavity`; `L = 0` is unchanged.
 - **Off-energy particles slip in every magnet.** `Solenoid`, `Corrector`, `LBend`
   (CPU and GPU where supported) and `Wiggler` kept the path length but left out
   the velocity, `Δz ≈ L δE/(β0γ0)²`: 0.11 mm over 0.2 m at `δE = 1e-3` for a

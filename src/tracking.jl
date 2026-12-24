@@ -2468,11 +2468,18 @@ end
 
 function pass!(elem::AccelCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
+    if elem.L > zero(T)
+        r = drift6(r, elem.L / 2, beti)
+    end
     # The energy the reference particle gains is taken out; its phase here has the
     # opposite sign of `RFCavity`'s kick. Transverse focusing as in `RFCavity`.
     kick = elem.charge * elem.volt / p0c
     dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], -elem.k * r[5] + elem.phis, -kick, elem.k, beti)
-    return SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta - kick * sin(elem.phis))
+    r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta - kick * sin(elem.phis))
+    if elem.L > zero(T)
+        r = drift6(r, elem.L / 2, beti)
+    end
+    return r
 end
 
 # =============================================================================

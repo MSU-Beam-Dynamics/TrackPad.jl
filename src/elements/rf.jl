@@ -80,7 +80,9 @@ end
     AccelCavity{T, N}
 
 Longitudinal accelerating cavity. `energy` is the reference total energy in eV (pass `beam.energy`)
-and `charge` is the signed reference charge in elementary-charge units.
+and `charge` is the signed reference charge in elementary-charge units. The kick acts in the
+middle of the length `L`, between two drifts, as in `RFCavity`. The energy a reference
+particle gains, `charge * volt * sin(phis)`, is taken out of `δE`.
 """
 struct AccelCavity{T, N} <: AbstractCavity
     name::N
