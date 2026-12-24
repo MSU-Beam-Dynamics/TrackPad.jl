@@ -24,6 +24,7 @@ Macroparticle coordinates are kept separately as `N×6` matrices.
 - `charge::T`: signed charge in units of `e`
 - `gamma::T`: `E0/(m0c²)`
 - `beta::T`: `P0c/E0`
+- `anomaly::T`: anomalous magnetic moment `a = (g-2)/2`, used by spin tracking only
 
 See the constructor [`Beam`](@ref) for the kinetic-energy and momentum forms.
 """
@@ -33,6 +34,7 @@ struct Beam{T}
     charge::T      # Signed charge [e]
     gamma::T       # E0 / (m0*c^2)
     beta::T        # P0*c / E0
+    anomaly::T     # (g-2)/2, NaN when unknown
 end
 
 """Electron rest-mass energy in eV."""
@@ -41,10 +43,29 @@ const M_ELECTRON = 0.51099895069e6  # eV (electron rest mass energy)
 """Proton rest-mass energy in eV."""
 const M_PROTON = 938.27208816e6     # eV (proton rest mass energy)
 
+# (rest energy [eV], (g-2)/2) from CODATA 2022. For a nucleus of charge Z, mass m and spin
+# I, a = (μ/μN)(m/mp)/(2 I Z) - 1, so that the precession is (1 + aγ) q B/(γ m).
+const _MAGNETIC_ANOMALIES = (
+    (M_ELECTRON, 0.00115965218046),
+    (105.6583755e6, 0.00116592062),        # muon
+    (M_PROTON, 1.79284734463),
+    (1875.61294500e6, -0.14298726968),     # deuteron
+    (2808.92113668e6, 7.9181706752),       # triton
+    (2808.39161112e6, -4.1841537499),      # helion
+)
+
+# NaN for a particle that is not in the table: spin tracking then asks for the value.
+function _magnetic_anomaly(mass::Real)
+    for (m, a) in _MAGNETIC_ANOMALIES
+        isapprox(mass, m; rtol=1e-6) && return a
+    end
+    return NaN
+end
+
 """
-    Beam(energy; mass=M_ELECTRON, charge=-1.0)
-    Beam(; kinetic, mass=M_ELECTRON, charge=-1.0)
-    Beam(; pc, mass=M_ELECTRON, charge=-1.0)
+    Beam(energy; mass=M_ELECTRON, charge=-1.0, anomaly)
+    Beam(; kinetic, mass=M_ELECTRON, charge=-1.0, anomaly)
+    Beam(; pc, mass=M_ELECTRON, charge=-1.0, anomaly)
 
 The reference particle. The positional `energy` is the **total** energy `E0`
 in eV — what MAD-X `ENERGY`, PALS `E_tot_ref` and most lattice files mean.
@@ -52,6 +73,10 @@ For low-energy machines, where the kinetic energy or the momentum is the
 natural number, use the keyword forms: `kinetic` is `K0 = E0 − m0c²` and `pc`
 is `P0c`, both in eV. `mass` is the rest-mass energy `m0c²` in eV; `charge` is
 signed in units of `e`.
+
+`anomaly` is the anomalous magnetic moment `a = (g-2)/2` (often `G` for hadrons), which
+only spin tracking uses. The default is the value of the electron, muon, proton, deuteron,
+triton or helion whose mass is given; another particle needs it for spin tracking.
 
 Derived fields are `gamma = E0/(m0c²)` and `beta = P0c/E0`; [`kinetic_energy`](@ref)
 and [`p0c`](@ref) return the other two energy-like quantities.
@@ -65,7 +90,8 @@ positionally; write `Beam(kinetic=K, mass=m)` for that.
     convention). `Beam(kinetic=3.0e9)` reproduces the old `Beam(3.0e9)`
     exactly.
 """
-function Beam(energy::T; mass::Real=T(M_ELECTRON), charge::Real=T(-1.0)) where T
+function Beam(energy::T; mass::Real=T(M_ELECTRON), charge::Real=T(-1.0),
+              anomaly::Real=_magnetic_anomaly(mass)) where T
     mass = T(mass)
     charge = T(charge)
     energy >= mass || throw(ArgumentError(
@@ -74,10 +100,11 @@ function Beam(energy::T; mass::Real=T(M_ELECTRON), charge::Real=T(-1.0)) where T
         "Beam(pc=P0c, mass=m)."))
     gamma = energy / mass
     beta = sqrt(one(T) - one(T) / gamma^2)
-    return Beam{T}(energy, mass, charge, gamma, beta)
+    return Beam{T}(energy, mass, charge, gamma, beta, T(anomaly))
 end
 
-function Beam(; kinetic=nothing, pc=nothing, mass::Real=M_ELECTRON, charge::Real=-1.0)
+function Beam(; kinetic=nothing, pc=nothing, mass::Real=M_ELECTRON, charge::Real=-1.0,
+              anomaly::Real=_magnetic_anomaly(mass))
     (kinetic === nothing) == (pc === nothing) && throw(ArgumentError(
         "Beam(; ...) takes exactly one of `kinetic` or `pc`"))
     if kinetic !== nothing
@@ -85,11 +112,11 @@ function Beam(; kinetic=nothing, pc=nothing, mass::Real=M_ELECTRON, charge::Real
         kinetic >= 0 || throw(ArgumentError("kinetic energy must be nonnegative"))
         # Same operation order as the pre-0.2 constructor, so `Beam(kinetic=K)`
         # reproduces `Beam(K)` of earlier versions (and JuTrack) bit for bit.
-        return Beam(T(kinetic) + T(mass); mass=T(mass), charge=T(charge))
+        return Beam(T(kinetic) + T(mass); mass=T(mass), charge=T(charge), anomaly=T(anomaly))
     else
         T = promote_type(typeof(pc), typeof(mass))
         pc >= 0 || throw(ArgumentError("pc must be nonnegative"))
-        return Beam(hypot(T(pc), T(mass)); mass=T(mass), charge=T(charge))
+        return Beam(hypot(T(pc), T(mass)); mass=T(mass), charge=T(charge), anomaly=T(anomaly))
     end
 end
 

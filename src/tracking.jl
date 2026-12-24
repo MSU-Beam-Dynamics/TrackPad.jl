@@ -2388,6 +2388,19 @@ end
     return Bxv, Byv, Bzv
 end
 
+# Radiation of a slice of length `SL`, taken at its middle and at the kinetic momentum.
+@inline function _wig_radiate(elem::Wiggler{T,N,V}, r::SVector{6,S}, Zw::T, SL::T, Aw::T,
+                              Po::T, ctx::RadiationContext{T}, mode::Int, slice::Int) where {T,N,V,S}
+    field_scale = abs(ctx.charge) * T(C_LIGHT) / ctx.p0c
+    ax, _ = _wig_ax_axpy(elem, r, Zw, Aw, Po)
+    ay, _ = _wig_ay_aypx(elem, r, Zw, Aw, Po)
+    r = SVector(r[1], r[2] - ax, r[3], r[4] - ay, r[5], r[6])
+    Bxv, Byv, _ = _wig_B(elem, r, Zw)
+    r = _radiation_kick(r, field_scale * Bxv, field_scale * Byv, zero(T),
+                        SL, ctx, mode, slice)
+    return SVector(r[1], r[2] + ax, r[3], r[4] + ay, r[5], r[6])
+end
+
 @inline function _wig_pass_4th_rad(elem::Wiggler{T,N,V}, r::SVector{6,S},
                                    ctx::RadiationContext{T}, mode::Int) where {T,N,V,S}
     PN = elem.Nsteps
@@ -2395,19 +2408,12 @@ end
     SL = elem.lw / T(PN)
     Po = ctx.p0c / ctx.mass
     Aw = T(C_LIGHT) * elem.lw * elem.Bmax * abs(ctx.charge) / (T(2pi) * ctx.mass)
-    field_scale = abs(ctx.charge) * T(C_LIGHT) / ctx.p0c
     Zw = zero(T)
 
     @inbounds for slice in 1:Nstep
         r, Zw = _wig_step_4th(elem, r, Zw, SL / 2, Aw, Po, ctx.beti)
 
-        ax, _ = _wig_ax_axpy(elem, r, Zw, Aw, Po)
-        ay, _ = _wig_ay_aypx(elem, r, Zw, Aw, Po)
-        r = SVector(r[1], r[2] - ax, r[3], r[4] - ay, r[5], r[6])
-        Bxv, Byv, _ = _wig_B(elem, r, Zw)
-        r = _radiation_kick(r, field_scale * Bxv, field_scale * Byv, zero(T),
-                            SL, ctx, mode, slice)
-        r = SVector(r[1], r[2] + ax, r[3], r[4] + ay, r[5], r[6])
+        r = _wig_radiate(elem, r, Zw, SL, Aw, Po, ctx, mode, slice)
         check_lost(r) && return r
         r, Zw = _wig_step_4th(elem, r, Zw, SL / 2, Aw, Po, ctx.beti)
     end

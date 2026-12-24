@@ -39,7 +39,8 @@ stored coordinate.
 ## Beam
 
 The [`Beam`](@ref TrackPad.Beam) struct carries the reference total energy,
-rest-mass energy, signed charge, and the derived ``\gamma_0`` and ``\beta_0``.
+rest-mass energy, signed charge, the derived ``\gamma_0`` and ``\beta_0``, and the
+anomalous magnetic moment for [spin tracking](@ref spin_guide).
 Energies are in eV, and the positional energy is the **total** energy, as in
 MAD-X:
 
@@ -597,6 +598,7 @@ still be seen.
 ## Next Steps
 
 - [Elements](@ref elements_guide): constructors and model categories
+- [Spin](@ref spin_guide): spin tracking, spin tune and invariant spin field
 - [Lattice File I/O](@ref io_guide): PALS and MAD-X
 - [GPU Acceleration](@ref gpu_guide): batch tracking and derivatives
 - [Agent Guide](@ref agent_guide): explicit API and array-shape contract

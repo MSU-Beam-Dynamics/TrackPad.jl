@@ -19,6 +19,7 @@ end
         include_isolated(:VerifyDistributions, "verify_distributions.jl")
         include_isolated(:VerifyRadiation, "verify_radiation.jl")
         include_isolated(:VerifyLowEnergy, "verify_low_energy.jl")
+        include_isolated(:VerifySpin, "verify_spin.jl")
         include_isolated(:VerifyClosedOrbit, "verify_closed_orbit.jl")
         include_isolated(:VerifyTimeDependence, "verify_time_dependence.jl")
         include_isolated(:VerifyEnzymeCompatibility, "verify_enzyme_compat.jl")

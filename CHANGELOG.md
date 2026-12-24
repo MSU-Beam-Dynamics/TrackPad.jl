@@ -8,6 +8,12 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Added
 
+- **Spin.** `track_spin`, `track_spin!` and `spin_map` transport the spin through lines and rings
+  by the Thomas-BMT equation, along the orbit of `track`; `closed_orbit_spin` gives the
+  periodic direction `n0(s)` and the spin tune of a ring, and `invariant_spin_field` the field
+  `n(z)` at any phase-space point with the amplitude-dependent spin tune. Compared with Bmad,
+  Xsuite and direct integration; see the new page on spin. CPU only. `Beam` has a new last
+  field and keyword `anomaly`, `(g-2)/2`, set from the mass for common particles.
 - **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
   `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
   now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field

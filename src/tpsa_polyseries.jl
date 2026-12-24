@@ -277,3 +277,6 @@ function tpsa_map(lat::Lattice, beam::Beam;
     return linepass(_without_radiation(lat), r0, beam)
 end
 
+
+# The series of cos and sin(x)/x are used about a zero rotation, where sqrt has none.
+@inline _small_rotation(w2::CTPS) = PolySeries.cst(w2) < 0.01

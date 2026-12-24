@@ -140,6 +140,17 @@ find_closed_orbit_6d
 find_closed_orbit_4d
 ```
 
+### Spin
+
+```@docs
+spin_map
+track_spin
+track_spin!
+closed_orbit_spin
+SpinResult
+invariant_spin_field
+```
+
 ### Momentum Convention
 
 The optics interface takes and returns relative momentum ``\delta_P``, while

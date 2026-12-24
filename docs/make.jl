@@ -28,6 +28,7 @@ makedocs(
             "Getting Started" => "guide.md",
             "Conventions"     => "conventions.md",
             "Elements"        => "elements.md",
+            "Spin"            => "spin.md",
             "File I/O"        => "io.md",
             "GPU Acceleration" => "gpu.md",
             "Performance"     => "performance.md",

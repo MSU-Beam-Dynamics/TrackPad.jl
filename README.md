@@ -5,8 +5,8 @@
 [![Docs dev](https://img.shields.io/badge/docs-dev-blue.svg)](https://MSU-Beam-Dynamics.github.io/TrackPad.jl/dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Symplectic 6-D particle tracking and linear optics for accelerator lattices,
-in Julia.
+Symplectic 6-D particle tracking, linear optics and spin dynamics for accelerator
+lattices, in Julia.
 
 Each element's physics is written once and reused everywhere: the same
 allocation-free `pass!` code tracks single particles or CPU/GPU batches, is
