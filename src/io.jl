@@ -542,12 +542,12 @@ function _pals_build_element(name::String, d::Dict;
     elseif k == "SEXTUPOLE"
         k2  = _pals_strength(mmp, 2, len)
         k2s = _pals_strength(mmp, 2, len; skew=true)
-        pa  = k2s != 0 ? [0.0, 0.0, k2s, 0.0] : nothing
+        pa  = k2s != 0 ? [0.0, 0.0, k2s / 2, 0.0] : nothing    # polynom_a holds K/n!
         return Sextupole(len, k2; name=Symbol(name), polynom_a=pa, steps_kw...)
     elseif k == "OCTUPOLE"
         k3 = _pals_strength(mmp, 3, len)
         k3s = _pals_strength(mmp, 3, len; skew=true)
-        pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s] : nothing
+        pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s / 6] : nothing
         return Octupole(len, k3; name=Symbol(name), polynom_a=pa, steps_kw...)
     elseif k in ("BEND", "SBEND")
         angle = Float64(get(bp, "angle_ref", 0.0))
@@ -668,8 +668,11 @@ end
 
 Read a MAD-X lattice file (`.seq`, `.mad`, `.madx`) and return a `(Lattice, Beam)` pair.
 
-Supports both `SEQUENCE ... ENDSEQUENCE` blocks (with AT positions) and the
-`NAME: LINE = (elem1, n*elem2, ...)` syntax with nested expansion.
+Supports both `SEQUENCE ... ENDSEQUENCE` blocks and the
+`NAME: LINE = (elem1, n*elem2, ...)` syntax with nested expansion. The space between
+the elements of a sequence is filled with drifts, so the lattice has the length `L` of
+the sequence; `AT`, `FROM`, `REFER` (`entry`, `centre`, `exit`), `REFPOS` and nested
+sequences are understood, and overlapping elements are an error.
 
 Supported constructs: variable assignments (`:=` deferred, `=` immediate),
 element definitions, `LINE`/`SEQUENCE` definitions, `BEAM` commands, `USE,PERIOD=`,
@@ -709,7 +712,7 @@ function read_madx(filename::AbstractString;
 
     type_defs  = Dict{String,Dict{String,Any}}()    # element name → params
     line_defs  = Dict{String,Vector{Tuple{Int,String}}}()  # LINE name → [(n,elem)]
-    sequences  = Dict{String,Vector{_MADXPlacement}}()     # SEQUENCE name → placements
+    sequences  = Dict{String,_MADXSequence}()
     use_period = Ref{String}("")
     use_is_periodic = Ref(false)
     beam_info = Dict{String,Any}()
@@ -732,34 +735,28 @@ function read_madx(filename::AbstractString;
         error("No sequence or LINE definition found in MAD-X file")
     end
 
-    # Expand to ordered flat list of element names
-    elem_names = if haskey(sequences, seq_name)
-        _madx_order_sequence(seq_name, sequences)
-    elseif haskey(line_defs, seq_name)
-        _madx_expand_line(seq_name, line_defs)
-    else
+    haskey(sequences, seq_name) || haskey(line_defs, seq_name) ||
         error("Sequence/LINE '$seq_name' not found in MAD-X file")
-    end
 
     beam = _madx_beam(
         beam_info; beam_energy=beam_energy, mass=mass, charge=charge,
     )
 
     # Build TrackPad elements (skip unknowns with a warning)
-    elements = AbstractElement[]
     unknown_types = Set{String}()
-    for n in elem_names
+    function build(n)
         if !haskey(type_defs, n)
             n in unknown_types || @warn "MAD-X: element '$n' has no definition — skipped"
             push!(unknown_types, n)
-            continue
+            return nothing
         end
-        push!(elements, _madx_build_element(
+        return _madx_build_element(
             n, type_defs[n], type_defs;
             strict=strict, beam_energy=beam.energy, beam_charge=beam.charge,
             num_int_steps=num_int_steps,
-        ))
+        )
     end
+    elements = _madx_expand(seq_name, sequences, line_defs, build)
 
     ring_boundary = periodic === nothing ? use_is_periodic[] : periodic
     lat = Lattice(
@@ -788,10 +785,18 @@ function _madx_beam(beam_info;
     end
 end
 
-# ---- MAD-X placement record ----
+# ---- MAD-X sequence records ----
 struct _MADXPlacement
     name::String
     at::Float64
+    from::String        # element `at` is measured from; "" for the start of the sequence
+end
+
+struct _MADXSequence
+    L::Float64
+    refer::Float64      # part of an element ahead of its `at`: entry 0, centre 1/2, exit 1
+    refpos::String      # element that marks the position of this sequence inside another
+    placements::Vector{_MADXPlacement}
 end
 
 # ---- Tokenizer ----
@@ -957,7 +962,11 @@ function _madx_parse_def!(s, name, vars, type_defs, line_defs, sequences,
     end
 
     if kw == "SEQUENCE"
-        _madx_parse_params!(s, vars)
+        header = _madx_parse_params!(s, vars)
+        haskey(header, "l") || throw(ArgumentError("MAD-X sequence '$name' has no length L"))
+        reference = get(header, "refer", "centre")
+        refer = get(Dict("entry" => 0.0, "centre" => 0.5, "center" => 0.5, "exit" => 1.0), reference, NaN)
+        isnan(refer) && throw(ArgumentError("MAD-X sequence '$name': unknown REFER=$reference"))
         _madx_consume_until_semi!(s)
         placements = _MADXPlacement[]
         while !_done(s) && _peek(s) != "endsequence"
@@ -965,7 +974,8 @@ function _madx_parse_def!(s, name, vars, type_defs, line_defs, sequences,
         end
         !_done(s) && _next!(s)
         _madx_consume_until_semi!(s)
-        sequences[name] = placements
+        sequences[name] = _MADXSequence(
+            Float64(header["l"]), refer, get(header, "refpos", ""), placements)
         return
     end
 
@@ -1022,6 +1032,9 @@ function _madx_parse_array!(s, vars)
     return values
 end
 
+# Parameters whose value is a name, not an expression.
+const _MADX_NAME_KEYS = ("refer", "refpos", "from")
+
 function _madx_parse_params!(s, vars)
     params = Dict{String,Any}()
     _peek(s) == "," && _next!(s)
@@ -1032,7 +1045,8 @@ function _madx_parse_params!(s, vars)
         _next!(s)
         if _peek(s) in ("=", ":=")
             _next!(s)
-            params[key] = _peek(s) == "{" ? _madx_parse_array!(s, vars) : _eval_expr!(s, vars)
+            params[key] = key in _MADX_NAME_KEYS ? strip(_next!(s), ['"', '\'']) |> String :
+                _peek(s) == "{" ? _madx_parse_array!(s, vars) : _eval_expr!(s, vars)
         else
             params[key] = true
         end
@@ -1045,23 +1059,30 @@ function _madx_parse_seq_elem!(s, placements, type_defs, vars)
     tok = _peek(s)
     (tok == ";" || tok == "") && (_next!(s); return)
     name = _next!(s)
-    if _peek(s) == ":"
+    if _peek(s) in ("=", ":=")                  # an assignment among the elements
+        _next!(s)
+        vars[name] = _eval_expr!(s, vars)
+        _madx_consume_until_semi!(s)
+        return
+    elseif _peek(s) == ":"
         _next!(s)
         kw = uppercase(_next!(s))
         params = _madx_parse_params!(s, vars)
         params["_type"] = kw
         type_defs[name] = params
+        place = params
     else
         _peek(s) == "," && _next!(s)
         extra = _madx_parse_params!(s, vars)
+        place = extra
         if haskey(type_defs, name)
             merge!(type_defs[name], extra)
         else
             type_defs[name] = extra
         end
     end
-    at = haskey(type_defs, name) ? Float64(get(type_defs[name], "at", 0.0)) : 0.0
-    push!(placements, _MADXPlacement(name, at))
+    haskey(place, "at") || throw(ArgumentError("MAD-X element '$name' in a sequence has no AT"))
+    push!(placements, _MADXPlacement(name, Float64(place["at"]), get(place, "from", "")))
     _madx_consume_until_semi!(s)
 end
 
@@ -1204,10 +1225,77 @@ function _call_builtin(f, a, b)
     return 0.0
 end
 
-# ---- Sequence ordering ----
-function _madx_order_sequence(seq_name, sequences)
-    placements = sequences[seq_name]
-    return [p.name for p in sort(placements; by = p -> p.at)]
+# ---- Sequence expansion ----
+
+"""
+    _madx_expand(name, sequences, line_defs, build) -> Vector{AbstractElement}
+
+The elements of a `LINE`, or of a `SEQUENCE` with the drifts between its elements. A
+sequence may contain other sequences and lines. `build(name)` makes one element.
+"""
+function _madx_expand(name, sequences, line_defs, build; inside=String[])
+    name in inside && throw(ArgumentError("MAD-X sequence '$name' contains itself"))
+    inside = [inside; name]
+    block(n) = haskey(sequences, n) || haskey(line_defs, n) ?
+        _madx_expand(n, sequences, line_defs, build; inside=inside) :
+        AbstractElement[e for e in (build(n),) if e !== nothing]
+    haskey(sequences, name) ||
+        return reduce(vcat, map(block, _madx_expand_line(name, line_defs)); init=AbstractElement[])
+
+    seq = sequences[name]
+    positions = _madx_positions(name, seq)
+    placed = map(seq.placements, positions) do p, at
+        elements = block(p.name)
+        L = sum(get_length, elements; init=0.0)
+        # A nested sequence can be placed by one of its elements.
+        ahead = haskey(sequences, p.name) && !isempty(sequences[p.name].refpos) ?
+            _madx_refpos(p.name, sequences[p.name]) : seq.refer * L
+        (name=p.name, entry=at - ahead, L=L, elements=elements)
+    end
+    # By centre: a marker on the face of a magnet stays on its side whatever REFER is.
+    placed = sort(placed; by = p -> p.entry + p.L / 2)
+
+    line = AbstractElement[]
+    s, last = 0.0, "the start of the sequence"
+    function drift_to!(position, next)
+        gap = position - s
+        gap < -_MADX_OVERLAP && throw(ArgumentError(
+            "MAD-X sequence '$name': '$next' at s = $position m overlaps $last by $(-gap) m"))
+        gap > _MADX_ROUNDOFF && push!(line, Drift(gap; name=Symbol("drift_", length(line) + 1)))
+    end
+    for p in placed
+        drift_to!(p.entry, p.name)
+        append!(line, p.elements)
+        s, last = p.entry + p.L, "'$(p.name)'"
+    end
+    drift_to!(seq.L, "the end of the sequence")
+    return line
+end
+
+# Positions in sequence files are rounded: smaller overlaps are ignored, and so are gaps
+# that are roundoff of the sums.
+const _MADX_OVERLAP = 1e-6
+const _MADX_ROUNDOFF = 1e-9
+
+# `at` of every placement from the start of the sequence, with FROM resolved.
+function _madx_positions(name, seq::_MADXSequence)
+    index = Dict(p.name => i for (i, p) in Iterators.reverse(enumerate(seq.placements)))
+    function position(i, depth=0)
+        p = seq.placements[i]
+        isempty(p.from) && return p.at
+        haskey(index, p.from) || throw(ArgumentError(
+            "MAD-X sequence '$name': '$(p.name)' is placed FROM '$(p.from)', which is not in it"))
+        depth > length(seq.placements) && throw(ArgumentError(
+            "MAD-X sequence '$name': circular FROM at '$(p.name)'"))
+        return p.at + position(index[p.from], depth + 1)
+    end
+    return [position(i) for i in eachindex(seq.placements)]
+end
+
+function _madx_refpos(name, seq::_MADXSequence)
+    i = findfirst(p -> p.name == seq.refpos, seq.placements)
+    i === nothing && throw(ArgumentError("MAD-X sequence '$name' has no element REFPOS='$(seq.refpos)'"))
+    return _madx_positions(name, seq)[i]
 end
 
 # ---- Standard MAD-X base types ----
@@ -1274,13 +1362,13 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
             name=sname, polynom_a=pa, steps...,
         )
     elseif mtype == "SEXTUPOLE"
-        pa = k2s != 0 ? [0.0, 0.0, k2s, 0.0] : nothing
+        pa = k2s != 0 ? [0.0, 0.0, k2s / 2, 0.0] : nothing     # polynom_a holds K/n!
         return Sextupole(
             L, k2;
             name=sname, polynom_a=pa, steps...,
         )
     elseif mtype == "OCTUPOLE"
-        pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s] : nothing
+        pa = k3s != 0 ? [0.0, 0.0, 0.0, k3s / 6] : nothing
         return Octupole(
             L, k3;
             name=sname, polynom_a=pa, steps...,
@@ -1475,7 +1563,7 @@ function _pals_element_definition(elem::Sextupole)
         "kind" => "Sextupole",
         "length" => Float64(elem.L),
         "MagneticMultipoleP" =>
-            _pals_multipole_group(elem.k2, elem.polynom_a[3], 2),
+            _pals_multipole_group(elem.k2, 2 * elem.polynom_a[3], 2),
     )
 end
 
@@ -1484,7 +1572,7 @@ function _pals_element_definition(elem::Octupole)
         "kind" => "Octupole",
         "length" => Float64(elem.L),
         "MagneticMultipoleP" =>
-            _pals_multipole_group(elem.k3, elem.polynom_a[4], 3),
+            _pals_multipole_group(elem.k3, 6 * elem.polynom_a[4], 3),
     )
 end
 

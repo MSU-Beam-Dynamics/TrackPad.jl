@@ -76,7 +76,8 @@ otherwise). Build the `Wiggler` directly and substitute it.
 
 Normalized strengths `Kn1`, `Kn2`, `Kn3` and skew counterparts are accepted.
 Integrated forms such as `Kn2L` are divided by nonzero element length. Named
-`k2` and `k3` values are not factorial-scaled on import. A thin multipole keeps the
+`k2` and `k3` values are not factorial-scaled on import; the skew strengths `Ks2` and
+`Ks3` are divided by ``n!`` because they are stored in `polynom_a`. A thin multipole keeps the
 integrated strengths (`Kn2L`, or `Kn2` times the length; without a length `Kn2` counts as
 integrated), divided by ``n!`` for `polynom_a`/`polynom_b`.
 
@@ -134,6 +135,11 @@ or reference-frame closure.
 Mapped element types include drifts, markers, monitors, quadrupoles,
 sextupoles, octupoles, `SBEND`, `RBEND`, RF and crab cavities, solenoids,
 kickers, thin multipoles, and marker-like `DIPEDGE`.
+
+A `SEQUENCE` becomes its elements with drifts (`drift_1`, ...) in the space between them, so
+the lattice has the length `L` of the sequence. `AT`, `FROM`, `REFER`, `REFPOS` and nested
+sequences follow MAD-X; an `RBEND` occupies its arc length. Elements that overlap by more
+than 1 µm, or reach outside the sequence, are an error.
 
 `MULTIPOLE` takes `KNL` and `KSL` up to the octupole. Higher orders, and a dipole
 component (with which MAD-X can bend the reference orbit), are an error with

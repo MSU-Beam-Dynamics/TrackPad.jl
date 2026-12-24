@@ -365,8 +365,8 @@ end
     lattice, _ = read_madx(path)
     @test !isperiodic(lattice)
     @test lattice[1].polynom_a == @SVector [0.0, 0.11, 0.0, 0.0]
-    @test lattice[2].polynom_a == @SVector [0.0, 0.0, 0.22, 0.0]
-    @test lattice[3].polynom_a == @SVector [0.0, 0.0, 0.0, 0.33]
+    @test lattice[2].polynom_a == @SVector [0.0, 0.0, 0.22 / 2, 0.0]
+    @test lattice[3].polynom_a == @SVector [0.0, 0.0, 0.0, 0.33 / 6]
     @test lattice[4].polynom_a == @SVector [0.0, 0.44, 0.0, 0.0]
 
     rm(path; force=true)
@@ -417,4 +417,124 @@ multipole_kick(knl, ksl, x, y) =
         @test r[4] ≈ imag(kick) rtol = 1e-12
     end
     @test_throws ArgumentError build(["MagneticMultipoleP" => Dict{String,Any}("Kn4L" => 1.0)])
+end
+
+# One 12 m line written with each REFER. It has elements placed FROM another one, a
+# nested sequence placed by its REFPOS, a marker on the face of a magnet, an assignment
+# between elements, and every normal and skew multipole.
+function sequence_fixture(refer; extra="", ring_length="12.0")
+    f = Dict("entry" => 0.0, "centre" => 0.5, "exit" => 1.0)[refer]
+    rbend_arc = 0.05 / (2sin(0.025))
+    return write_fixture("""
+    beam, particle=electron, energy=3;
+    lq = 0.3;
+    mq: quadrupole, l:=lq, k1=1.2;
+    md: quadrupole, l:=lq, k1=-1.1;
+    ss: sextupole, l=0.2, k2=30, k2s=-80.0;
+    oo: octupole, l=0.2, k3=2000, k3s=30000.0;
+    mm: multipole, knl:={0,0.02,3.0,400}, ksl:={0,0.01,-2.0,900};
+    bb: sbend, l=1.0, angle=0.05;
+    rb: rbend, l=1.0, angle=0.05;
+    ip: marker;
+    insert: sequence, l=1.0, refer=$refer, refpos=im;
+    i1: mq, at=$(0.1 + 0.3f);
+    im: marker, at=0.6;
+    i2: ss, at=$(0.7 + 0.2f);
+    endsequence;
+    ring: sequence, l=$ring_length, refer=$refer;
+    start: ip, at=0.0;
+    q1: mq, at=$(1.0 + 0.3f);
+    face: ip, at=1.3;
+    b1: bb, at=$(2.0 + f);
+    insert, at=5.0-0.6;
+    six = 6.0;
+    mid: ip, at=six;
+    d1: md, at=$(1.3 + 0.3f), from=mid;
+    s1: ss, at=$(2.4 + 0.2f), from=mid;
+    o1: oo, at=$(9.8 + 0.2f);
+    m1: mm, at=10.4;
+    b2: rb, at=$(10.8 + rbend_arc * f);
+    $extra
+    endsequence;
+    use, sequence=ring;
+    """)
+end
+
+@testset "MAD-X sequences keep their drifts" begin
+    # MAD-X 5.09.03: entry and length of every element, and the orbit at the end from
+    # x = 1.5 mm, px = 2e-4, y = 1 mm, py = -3e-4 (PTC, exact=false, 6th order; its bend
+    # is the expanded one of `SBend`. TWISS truncates its maps and is 4e-7 off).
+    madx = [("start", 0.0, 0.0), ("q1", 1.0, 0.3), ("face", 1.3, 0.0), ("b1", 2.0, 1.0),
+            ("i1", 3.9, 0.3), ("im", 4.4, 0.0), ("i2", 4.5, 0.2), ("mid", 6.0, 0.0),
+            ("d1", 7.3, 0.3), ("s1", 8.4, 0.2), ("o1", 9.8, 0.2), ("m1", 10.4, 0.0),
+            ("b2", 10.8, 1.000104174)]
+    orbit = [-0.006372808779169, -0.001002074647771, -0.000393884222369, -0.000390051350452]
+    for refer in ("entry", "centre", "exit")
+        path = sequence_fixture(refer)
+        lattice, beam = read_madx(path; num_int_steps=20)
+        placed = Tuple{String,Float64,Float64}[]
+        s = 0.0
+        for elem in lattice
+            L = TrackPad.get_length(elem)
+            elem isa Drift || push!(placed, (String(elem.name), s, L))
+            s += L
+        end
+        @test s ≈ 12.0 atol = 1e-12
+        @test first.(placed) == first.(madx)
+        @test [p[2] for p in placed] ≈ [p[2] for p in madx] atol = 1e-9
+        @test [p[3] for p in placed] ≈ [p[3] for p in madx] atol = 1e-9
+        r = linepass(lattice, SVector(1.5e-3, 2e-4, 1e-3, -3e-4, 0.0, 0.0), beam)
+        @test r[SVector(1, 2, 3, 4)] ≈ orbit atol = 1e-8
+        rm(path; force=true)
+    end
+
+    # what cannot be placed is an error, not a shorter machine
+    for (extra, ring_length) in (("x1: mq, at=2.5;", "12.0"),        # overlaps b1
+                                 ("", "11.0"),                       # b2 sticks out
+                                 ("x1: mq, at=1.0, from=nowhere;", "12.0"),
+                                 ("x1: mq;", "12.0"))
+        path = sequence_fixture("centre"; extra=extra, ring_length=ring_length)
+        @test_throws ArgumentError read_madx(path)
+        rm(path; force=true)
+    end
+
+    # abutting elements whose positions are rounded in the file
+    path = write_fixture("""
+    beam, particle=electron, energy=3;
+    q: quadrupole, l=0.333333, k1=1.0;
+    t: sequence, l=0.9999991;
+    a: q, at=0.1666664; b: q, at=0.4999997; c: q, at=0.8333325;
+    endsequence;
+    """)
+    lattice, _ = read_madx(path)
+    @test count(e -> e isa Quadrupole, lattice.elements) == 3
+    @test sum(TrackPad.get_length, lattice) ≈ 0.9999991 atol = 2e-6
+    rm(path; force=true)
+end
+
+@testset "Skew multipoles kick by their strength" begin
+    x, y = 2e-3, 1e-3
+    r0 = SVector(x, 0.0, y, 0.0, 0.0, 0.0)
+    path = write_fixture("""
+    beam, particle=electron, energy=3;
+    q: quadrupole, l=1e-6, k1=0.7, k1s=0.11;
+    s: sextupole, l=1e-6, k2=1.2, k2s=0.22;
+    o: octupole, l=1e-6, k3=1.4, k3s=0.33;
+    t: line=(q, s, o);
+    """)
+    lattice, beam = read_madx(path)
+    pals = tempname() * ".yaml"
+    write_pals(pals, lattice; beam=beam)
+    text = YAML.load_file(pals; dicttype=Dict{String,Any})
+    strengths = Dict(string(first(keys(d))) => first(values(d)) for d in text["PALS"]["facility"])
+    @test strengths["s"]["MagneticMultipoleP"]["Ks2"] ≈ 0.22
+    @test strengths["o"]["MagneticMultipoleP"]["Ks3"] ≈ 0.33
+    restored, _ = read_pals(pals)
+    for lat in (lattice, restored), (n, (k, ks)) in enumerate(((0.7, 0.11), (1.2, 0.22), (1.4, 0.33)))
+        r = pass!(lat[n], r0, 1.0)
+        kick = 1e-6 * (k + im * ks) * (x + im * y)^n / factorial(n)
+        @test r[2] ≈ -real(kick) rtol = 1e-5
+        @test r[4] ≈ imag(kick) rtol = 1e-5
+    end
+    rm(path; force=true); rm(pals; force=true)
 end

@@ -18,6 +18,15 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **`read_madx` dropped the drifts of a `SEQUENCE`**: only the elements were kept, so
+  the lattice was shorter than the machine and its optics wrong. The space between
+  the elements is now filled, with `L`, `REFER`, `FROM`, `REFPOS` and nested sequences
+  understood; overlaps, a missing `L` or `AT`, and elements outside the sequence are
+  errors. Files using `LINE` were not affected.
+- **Skew sextupoles and octupoles from MAD-X and PALS files were 2 and 6 times too
+  strong**: `K2S` and `K3S` went into `polynom_a` without the `1/n!`. `write_pals` had the
+  inverse error, so PALS files with skew sextupoles or octupoles written by earlier
+  versions have to be written again.
 - **MAD-X `MULTIPOLE` was imported with zero strengths**, without a warning: arrays such as
   `KNL := {0, 0.1}` were not parsed. They are now, with the `1/n!` and all orders up to
   the octupole that the kick needs; the PALS thin multipole had lost both, and ignored
