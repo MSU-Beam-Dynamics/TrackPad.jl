@@ -14,12 +14,13 @@ which provides a single backend-agnostic kernel language that compiles to:
 | NVIDIA CUDA | `CUDA.jl` | Float32 or Float64 |
 | CPU (multi-core) | *(built-in)* | Float32 or Float64 |
 
-Four use cases are supported:
+Five use cases are supported:
 
 1. **Multi-particle batch tracking** — N particles tracked in parallel through the same lattice.
 2. **Parameter sweep** — one (or N) particle(s) tracked through N different lattice configurations simultaneously.
 3. **CPU multi-threaded fallback** — no GPU required; uses `Threads.@threads` over particles.
 4. **Batched derivatives** — Jacobians, Hessian-vector products, and Hessians for N initial conditions using Enzyme.
+5. **Spin** — spin tracking and the invariant spin field, see [Spin](@ref spin_guide).
 
 ---
 

@@ -213,3 +213,44 @@ end
     )
     @test hessian_actual == permutedims(hessian_actual, (1, 2, 4, 3))
 end
+
+@testset "CUDA spin" begin
+    backend = CUDA.CUDABackend()
+    for T in (Float32, Float64)
+        beam = Beam(T(3e9))
+        ring = Lattice(AbstractElement[supported_gpu_elements(T, beam.energy)...,
+                                       StrongThinGaussianBeam(T(1e-7), T(1.2e-4), T(4e-5)),
+                                       StrongThinGaussianBeam(T(1e-7), T(1e-4), T(1e-4))];
+                       periodic=true)
+        coords0 = initial_coordinates(T, 4096)
+        spins0 = repeat(T[0.6 0.8 0.0], size(coords0, 1))
+        expected, spins = track_spin!(copy(coords0), copy(spins0), GPULattice(ring, beam; dtype=T);
+                                      nturns=3)
+        gl = gpu_adapt(ring, beam, backend; dtype=T)
+        device, spins_device = CUDA.@sync track_spin!(CUDA.CuArray(coords0), CUDA.CuArray(spins0),
+                                                      gl; nturns=3)
+        single = T === Float32
+        test_device_parity(Array(device), expected; rtol=T(single ? 6e-5 : 6e-12),
+                           atol=T(single ? 6e-6 : 6e-13), label="$T orbit with spin")
+        test_device_parity(Array(spins_device), spins; rtol=zero(T), atol=T(single ? 1e-3 : 1e-10),
+                           label="$T spin")
+        # the orbit is the one without spin
+        plain = CUDA.@sync track!(CUDA.CuArray(coords0), gl; nturns=3)
+        @test Array(plain) == Array(device)
+    end
+
+    # invariant spin field of a ring with a vertical orbit
+    T = Float64
+    beam = Beam(5e9)
+    cell = [Quadrupole(0.3, 1.0), Drift(1.0), SBend(1.0, 2pi / 24), Drift(1.0),
+            Quadrupole(0.3, -1.0), Drift(1.0), SBend(1.0, 2pi / 24), Drift(1.0)]
+    ring = Lattice(AbstractElement[Corrector(0.0, 0.0, 5e-4); Solenoid(0.4, 0.05); repeat(cell, 12)];
+                   periodic=true)
+    on_orbit = closed_orbit_spin(ring, beam)
+    points = on_orbit.orbit[1:1, :] .+ [1e-3 0 1e-3 0 0 0] .* range(-1, 1; length=256)
+    host = invariant_spin_field(GPULattice(ring, beam; dtype=T), points, on_orbit; nturns=1024)
+    device = invariant_spin_field(gpu_adapt(ring, beam, backend; dtype=T), CUDA.CuArray(points),
+                                  on_orbit; nturns=1024)
+    test_device_parity(device.n, host.n; rtol=0.0, atol=1e-9, label="invariant spin field")
+    test_device_parity(device.tune, host.tune; rtol=0.0, atol=1e-10, label="amplitude-dependent spin tune")
+end

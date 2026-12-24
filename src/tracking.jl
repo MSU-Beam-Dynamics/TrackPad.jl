@@ -176,6 +176,16 @@ end
     return sqrt(-T(2) * log(u1)) * cos(T(2pi) * u2)
 end
 
+# A uniform variate in (0, 1), independent of the normal one of the same slice.
+@inline function _radiation_uniform(ctx::RadiationContext{T}, slice::Int) where T
+    key = xor(ctx.seed, _counter_bits(ctx.turn) * 0x9e3779b97f4a7c15,
+              _counter_bits(ctx.element) * 0xbf58476d1ce4e5b9,
+              _counter_bits(ctx.particle) * 0x94d049bb133111eb,
+              _counter_bits(slice) * 0xd2b74407b1ce6e93)
+    c = _splitmix64(_splitmix64(_splitmix64(key)))
+    return T((Float64(c >> 11) + 0.5) * 0x1.0p-53)
+end
+
 @inline _radiation_mode(elem) = hasproperty(elem, :rad) ? getproperty(elem, :rad) : 0
 
 @inline function _check_radiation_mode(mode::Int)
@@ -2744,8 +2754,14 @@ back with the kicked momenta, which keeps the transverse map symplectic. The
 beam size is taken constant along the slices (no hourglass), and the weak
 particle's energy is not updated, as in JuTrack.
 """
-function pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,S}, beti::T=one(T)) where {T,N,V,S}
-    elem.nzslice <= 0 && return r
+pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,S}, beti::T=one(T)) where {T,N,V,S} =
+    first(_synchro_beam(elem, r, gaussian_beam_field, (q, _...) -> q, nothing))
+
+# `field(dx, dy, sigmax, sigmay)` is the field of a slice; `q = kicked(q, px, py, dpx, dpy)`
+# carries a state (the spin) from the momentum before each kick and the kick.
+@inline function _synchro_beam(elem::StrongGaussianBeam{T}, r::SVector{6}, field::F,
+                               kicked::G, q) where {T,F,G}
+    elem.nzslice <= 0 && return r, q
     x = r[1]; px = r[2]; y = r[3]; py = r[4]
     @inbounds for i in 1:elem.nzslice
         npar = i <= length(elem.zslice_npar) ? elem.zslice_npar[i] : T(elem.num_particle) / T(elem.nzslice)
@@ -2755,13 +2771,16 @@ function pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,S}, beti::T=one(T))
         sstar = (r[5] - zc) / 2
         xc = x + px * sstar
         yc = y + py * sstar
-        Ex, Ey = gaussian_beam_field(xc - xoff, yc - yoff, elem.beamsize[1], elem.beamsize[2])
-        px = px + elem.kick_scale * npar * Ex
-        py = py + elem.kick_scale * npar * Ey
+        Ex, Ey = field(xc - xoff, yc - yoff, elem.beamsize[1], elem.beamsize[2])
+        dpx = elem.kick_scale * npar * Ex
+        dpy = elem.kick_scale * npar * Ey
+        q = kicked(q, px, py, dpx, dpy)
+        px = px + dpx
+        py = py + dpy
         x = xc - px * sstar
         y = yc - py * sstar
     end
-    return SVector(x, px, y, py, r[5], r[6])
+    return SVector(x, px, y, py, r[5], r[6]), q
 end
 
 # =============================================================================

@@ -69,6 +69,9 @@ roll(angle) = TrackPad._frame_rotation(angle)
         Wiggler(0.4; lw=0.1, Bmax=1.2, Nsteps=8, By=[1.0, 1, 0, 1, 1, 0.3], energy=beam.energy, shift...),
         Patch(; x_offset=1e-3, y_offset=-1e-3, z_offset=0.01, x_pitch=1e-2, y_pitch=-2e-2, tilt=0.3),
         Translation(0.0; dx=1e-3, dy=-1e-3, ds=0.02), YRotation(0.0; angle=0.03),
+        StrongThinGaussianBeam(1e-6, 1e-3, 4e-4; xoffset=1e-4),
+        StrongGaussianBeam(1.0, M_PROTON, 1.0, 10^11, 1e11, [1e-3, 4e-4]; weak_beam=beam, nzslice=3,
+                           zslice_center=[-0.02, 0.0, 0.03], xoffsets=[1e-4, 0.0, -1e-4]),
         DriftSC(0.7), QuadrupoleSC(0.4; k1=1.3), SextupoleSC(0.2; k2=40.0), OctupoleSC(0.2; k3=900.0),
         SBendSC(1.0, 0.1, 0.03, 0.04)]
     r = SVector(1e-3, 2e-4, -1.5e-3, 3e-4, 2e-3, 1e-3)
@@ -348,6 +351,15 @@ end
     @test norm(s1[4, :]) ≈ 2
     c2, s2 = track_spin(ring, coords, spins, beam; nturns=3, threaded=true)
     @test isequal(c2, c1) && isequal(s2, s1)
+    # turned sideways inside a magnet
+    for magnet in (Quadrupole(0.3, 1e3), SBend(0.3, 0.1; polynom_b=[0, 1e3, 0, 0]), Solenoid(0.3, 200.0),
+                   Corrector(0.0, 2.0, 0.0), StrongThinGaussianBeam(1.0, 1e-3, 1e-3))
+        _, S = track_spin(Lattice([magnet, Drift(1.0)]), [0.02 0 0.02 0 0 0], [0 1.0 0], beam)
+        @test all(isnan, S)
+        _, S = track_spin!([0.02 0 0.02 0 0 0], [0 1.0 0],
+                           GPULattice(Lattice([magnet, Drift(1.0)]), beam; dtype=Float64))
+        @test all(isnan, S)
+    end
     # one particle, and the product of the one-turn rotations
     r, S = SVector{6}(coords[4, :]), SVector{3}(spins[4, :])
     @test track_spin(ring, r, S, beam; nturns=3)[2] == s1[4, :]
@@ -380,6 +392,219 @@ end
     end
 end
 
+@testset "Beam-beam lens" begin
+    r = SVector(3e-5, 1e-4, -2e-5, 2e-4, 0.0, 0.0)
+    strong(speed) = M_ELECTRON / sqrt(1 - speed^2)
+    # Direct integration of the Lorentz force and the Thomas-BMT equation in the field of a
+    # bunch that comes from the front. The kick of the lens is that for the speed of light.
+    for (kind, energy, amplitude, sx, sy, reference) in (
+            (:electron, 5e9, 2e-9, 2e-5, 2e-5, [0.9999995811239,5.134318638166e-07,0.0009152878036431,4.506956592695e-08,0.9999998138328,-0.0006101920216329,-0.0009152879465386,0.0006101918072896,0.9999993949568]),
+            (:electron, 18e9, 3e-9, 9e-5, 8e-6, [0.9999997599408,1.37771817824e-06,0.000692904398417,5.531994665984e-07,0.9999961171621,-0.002786693470258,-0.0006929055472598,0.002786693184601,0.999995877103]),
+            (:proton, 275e9, -1e-9, 9e-5, 8e-6, [0.999995778772,1.523173234821e-05,-0.002905547487577,1.872173697946e-05,0.9999317237474,0.01168535378565,0.002905527095864,-0.011685358856,0.9999275025224]))
+        beam = spin_beam(kind, energy)
+        thin = StrongThinGaussianBeam(amplitude, sx, sy)
+        _, R = spin_map(Lattice([thin]), r, beam)
+        @test norm(R - rows(reference), Inf) < (kind === :electron ? 1e-11 : 1e-7)
+        sliced = StrongGaussianBeam(1.0, M_ELECTRON, 1.0, 1, 1e12, [sx, sy]; kick_scale=amplitude)
+        @test spin_map(Lattice([sliced]), r, beam)[2] ≈ R atol = 1e-12
+    end
+    # Below the speed of light the rotation per deflection depends on both speeds.
+    beam = Beam(2e9; mass=M_PROTON, charge=1.0)
+    for (speed, ratio) in ((1 - 1e-12, 4.125822), (0.6, 3.965168))
+        lens = StrongGaussianBeam(1.0, M_ELECTRON, 1.0, 1, strong(speed), [1e-4, 1e-4]; kick_scale=1e-9)
+        out, R = spin_map(Lattice([lens]), r, beam)
+        turned = hypot(R[3, 2] - R[2, 3], R[1, 3] - R[3, 1]) / 2
+        @test turned / norm(out[[2, 4]] - r[[2, 4]]) ≈ ratio atol = 2e-6
+    end
+    # Bmad's `beambeam` element: 18 GeV electrons through 6.9e10 protons of 275 GeV
+    beam = Beam(18e9)
+    lens = StrongThinGaussianBeam(beambeam_amplitude(beam, 6.9e10, -1), 9e-5, 8e-6)
+    out, R = spin_map(Lattice([lens]), r, beam)
+    @test out[2] - r[2] ≈ 3.04647521825e-05 rtol = 1e-7
+    @test norm(R - rows([0.999999187297,4.02702734068e-06,0.00127490769236,2.50995521834e-06,0.999986854932,-0.0051273732387,-0.00127491158169,0.00512737227163,0.99998604223]), Inf) < 1e-9
+
+    # A round lens in a ring, and its Taylor map
+    ring = Lattice([spin_ring(SBend, 4).elements; StrongThinGaussianBeam(2e-9, 1e-4, 1e-4)]; periodic=true)
+    beam = Beam(5e9)
+    co = SVector{6}(closed_orbit_spin(ring, beam).orbit[1, :])
+    z = co + SVector(1e-4, 0.0, 1e-4, 0.0, 0.0, 0.0)
+    f = invariant_spin_field(ring, z, beam)
+    z1, S1 = track_spin(ring, z, f.n, beam)
+    @test S1 ≈ invariant_spin_field(ring, z1, beam).n atol = 1e-8
+    x0 = SVector(3e-5, 1e-4, -2e-5, 2e-4, 0.0, 0.0)
+    for lens in (StrongThinGaussianBeam(2e-9, 1e-4, 1e-4),
+                 StrongGaussianBeam(1.0, M_PROTON, 1.0, 10^11, 1e11, [1e-4, 1e-4]; weak_beam=beam, nzslice=2))
+        _, series = spin_map(Lattice([lens]), polyseries_variables(x0; order=1), beam)
+        h = 1e-8
+        step = SVector(h, 0, 0, 0, 0, 0)
+        slope = (spin_map(Lattice([lens]), x0 + step, beam)[2] - spin_map(Lattice([lens]), x0 - step, beam)[2]) / 2h
+        @test [PolySeries.element(series[a, b], [1, 0, 0, 0, 0, 0]) for a in 1:3, b in 1:3] ≈ slope rtol = 1e-6
+    end
+end
+
+radiating(lat, rad) = Lattice(AbstractElement[
+    hasproperty(e, :rad) ? TrackPad._replace_element_fields(e, (rad=rad,)) : e for e in lat.elements];
+    periodic=lat.periodic)
+
+@testset "Sokolov-Ternov spin flips" begin
+    st = 8 / (5 * sqrt(3))
+    # flat ring: the textbook polarization and time
+    flat = Lattice(repeat([Quadrupole(0.3, 1.0), Drift(1.0), SBend(1.0, 2pi / 24), Drift(1.0),
+                           Quadrupole(0.3, -1.0), Drift(1.0), SBend(1.0, 2pi / 24), Drift(1.0)], 12);
+                   periodic=true)
+    for charge in (-1.0, 1.0)
+        beam = Beam(1.5e9; charge=charge)
+        p = radiative_polarization(flat, beam)
+        ρ = 24 / 2pi
+        r_e, ƛ = classical_radius(beam), 3.8615926796e-13
+        rate = 5 * sqrt(3) / 8 * r_e * ƛ * 2.99792458e8 * beam.gamma^5 / ρ^3 * 24 / total_length(flat)
+        @test p.polarization ≈ st
+        @test p.time ≈ 1 / rate rtol = 1e-6
+        @test p.time_depolarization > 1e15 * p.time
+        @test p.polarization == p.polarization_st || p.polarization ≈ p.polarization_st
+    end
+
+    # The build-up in tracking, from an unpolarized beam, has the rate of the formula.
+    beam = Beam(1.5e9)
+    ring = spin_ring(SBend, 8)
+    p = radiative_polarization(ring, beam)
+    orbit = SVector{6}(closed_orbit_spin(ring, beam).orbit[1, :])
+    turns = 20
+    _, S = track_spin(radiating(ring, 1), orbit, zero(SVector{3}), beam; nturns=turns, sokolov_ternov=:average)
+    revolution = total_length(ring) / (beam.beta * 2.99792458e8)
+    @test dot(S, p.n0[1, :]) ≈ p.polarization_st * turns * revolution / p.time_st rtol = 5e-3
+    # without radiation nothing flips, and the tracked orbit is that of `track`
+    r1, _ = track_spin(radiating(ring, 2), orbit, zero(SVector{3}), beam; nturns=3, sokolov_ternov=:average, radiation_seed=5)
+    @test r1 == track(radiating(ring, 2), orbit, beam; nturns=3, radiation_seed=5)
+    @test_throws ArgumentError track_spin(ring, orbit, zero(SVector{3}), beam; sokolov_ternov=:average)
+    @test_throws ArgumentError track_spin(radiating(ring, 1), orbit, zero(SVector{3}), beam; sokolov_ternov=:maybe)
+    proton = Beam(24e9; mass=M_PROTON, charge=1.0)
+    @test_throws ArgumentError track_spin(radiating(ring, 1), orbit, zero(SVector{3}), proton; sokolov_ternov=:average)
+    @test_throws ArgumentError radiative_polarization(ring, proton)
+
+    # One slice with a large rate. The mean relaxes as the equation of Baier, Katkov and
+    # Strakhovenko; flips of single spins have the same mean for spins along `up`.
+    v, up = SVector(0.0, 0.0, 1.0), SVector(0.0, 1.0, 0.0)
+    context(particle) = TrackPad._radiation_context(Float64, beam, 1, 0, 1, particle)
+    g = 0.3
+    relaxed = TrackPad._flip(TrackPad._MeanFlips(), SVector(0.5, 0.2, 0.6), g, v, up, context(1), 1)
+    @test relaxed ≈ [0.5 * exp(-g), st + (0.2 - st) * exp(-g), 0.6 * exp(-7g / 9)]
+    count, flipped = 200_000, Dict(1.0 => 0, -1.0 => 0)
+    for sign in (1.0, -1.0), i in 1:count
+        S1 = TrackPad._flip(TrackPad._RandomFlips(), sign * up, 0.02, v, up, context(i), sign > 0 ? 1 : 2)
+        flipped[sign] += S1 == -sign * up
+    end
+    for sign in (1.0, -1.0)
+        expected = count * -expm1(-0.01 * (1 - sign * st))
+        @test abs(flipped[sign] - expected) < 5 * sqrt(expected)
+    end
+    # reproducible, and independent of threads
+    hot = Beam(50e9)
+    bend = radiating(Lattice([SBend(1.0, 0.2; num_int_steps=20)]), 1)
+    coords, spins = zeros(400, 6), repeat([0.0 -1.0 0.0], 400)
+    _, s1 = track_spin(bend, coords, spins, hot; sokolov_ternov=:random, radiation_seed=9)
+    _, s2 = track_spin(bend, coords, spins, hot; sokolov_ternov=:random, radiation_seed=9, threaded=true)
+    @test s1 == s2
+    @test all(i -> norm(s1[i, :]) ≈ 1, 1:400)
+end
+
+@testset "Radiative polarization" begin
+    beam = Beam(5e9)
+    # ∂n/∂δ is the slope of the invariant spin field along the recoil of a photon, which
+    # takes momentum in the direction of flight.
+    ring = spin_ring(ExactBend, 20; fringe=false)
+    p = radiative_polarization(ring, beam)
+    on_orbit = closed_orbit_spin(ring, beam)
+    co = SVector{6}(on_orbit.orbit[1, :])
+    recoil = SVector(0.0, co[2], 0.0, co[4], 0.0, 1.0) * 1e-5
+    field(x) = invariant_spin_field(ring, co + x, beam; tol=1e-11, max_turns=2^16).n
+    @test (field(recoil) - field(-recoil)) / 2e-5 ≈ p.dn_ddelta[1, :] rtol = 1e-4
+    @test p.dn_ddelta[end, :] ≈ p.dn_ddelta[1, :] rtol = 1e-5
+    @test p.tune ≈ on_orbit.tune atol = 1e-6
+    @test 1 / p.time ≈ 1 / p.time_st + 1 / p.time_depolarization
+
+    # Bmad: ∂n/∂δ of its spin map integrated over bends cut into 8 slices. (Its printed summary
+    # samples each magnet once, too little where the spin turns by 3 rad in a bend.)
+    @test p.polarization ≈ 0.08941 rtol = 3e-3
+    @test p.time_st / p.time_depolarization ≈ 9.135 rtol = 3e-3
+    @test p.polarization_st ≈ 0.923217 atol = 1e-5
+    @test p.time_st / 60 ≈ 0.0968 atol = 5e-5
+
+    # Xsuite with bends cut into 40 slices, without solenoid, without and with RF. It keeps px
+    # and py when a photon is emitted, hence the 0.3 %.
+    ring = spin_ring(ExactBend, 20; fringe=false, solenoid=false)
+    p = radiative_polarization(ring, beam)
+    @test p.polarization ≈ 0.12425872 rtol = 3e-3
+    @test p.polarization_st ≈ 0.9233667 atol = 1e-5
+    @test p.time_st ≈ 5.80694955 rtol = 1e-4
+    @test p.time_depolarization ≈ 0.91280747 rtol = 4e-3
+    rf = RFCavity(0.0, -4e6, 132 * 2.99792458e8 * beam.beta / total_length(ring); energy=5e9, charge=-1.0)
+    ring = Lattice([ring.elements; rf]; periodic=true)
+    p = radiative_polarization(ring, beam; orbit=find_closed_orbit_6d(ring, beam; tol=1e-12))
+    @test p.tune ≈ 0.34716532882 atol = 1e-7
+    @test p.polarization ≈ 0.12128262 rtol = 3e-3
+    @test p.time ≈ 0.77017968 rtol = 4e-3
+
+    # other magnets that radiate, and the kinds of bend
+    line(bend, wiggler) = Lattice(repeat([Quadrupole(0.3, 1.0), Drift(0.5), wiggler, Drift(0.5), bend,
+        Quadrupole(0.3, -1.0), Drift(1.0), bend], 12); periodic=true)
+    straight = line(SBend(1.0, 2pi / 24), Drift(0.4))
+    wiggling = line(SBend(1.0, 2pi / 24), Wiggler(0.4; lw=0.1, Bmax=1.0, energy=5e9))
+    a, b = radiative_polarization(straight, beam), radiative_polarization(wiggling, beam)
+    # ∮κ³ds of a wiggler with κ = κ₀|cos| is 4/(3π) κ₀³ L; its field alternates, so it only depolarizes
+    ρ = 24 / 2pi
+    more = 12 * 0.4 * 4 / (3pi) * (2.99792458e8 / p0c(beam))^3
+    @test b.polarization_st / a.polarization_st ≈ 24 / ρ^3 / (24 / ρ^3 + more) rtol = 1e-3
+    for bend in (LBend(1.0, 2pi / 24), ExactBend(1.0, 2pi / 24; num_int_steps=0))
+        @test radiative_polarization(line(bend, Drift(0.4)), beam).time_st ≈ a.time_st rtol = 1e-6
+    end
+end
+
+@testset "Packed kernels" begin
+    # the kernels that run on a GPU, on the CPU backend
+    beam = Beam(5e9)
+    base = spin_ring(SBend, 4)
+    rf = (energy=5e9, charge=-1.0)
+    elements = [base.elements; Octupole(0.1, 50.0); RFCavity(0.1, -2e6, 5e8; philag=0.1, rf...);
+                ThinMultipole(0.1, [1e-5, 0.1, 0, 0], [0, 0.1, 1.0, 0]); Marker(:m);
+                SBend(0.5, 1e-3, 0.01, 0.02; polynom_a=[1e-4, 0, 0, 0], polynom_b=[1e-4, 0.1, 0, 0],
+                      fringe_bend_entrance=3, fringe_bend_exit=2, fint1=0.5, gap=0.02);
+                StrongThinGaussianBeam(1e-9, 1e-4, 3e-5); Patch(; tilt=0.01, x_pitch=1e-3, y_pitch=1e-3);
+                Patch(; tilt=-0.01)]
+    ring = Lattice(AbstractElement[elements...]; periodic=true)
+    n = 40
+    coords = [1e-3 1e-4 1e-3 -1e-4 0 1e-3] .* range(-1, 1; length=n)
+    spins = repeat([0.0 0.6 0.8], n)
+    for (T, tolerance) in ((Float64, 1e-12), (Float32, 3e-5))
+        packed = GPULattice(ring, beam; dtype=T)
+        c, s = track_spin!(T.(coords), T.(spins), packed; nturns=5)
+        @test c == track!(T.(coords), packed; nturns=5)
+        c1, s1 = track_spin(ring, T.(coords), T.(spins), beam; nturns=5)
+        @test s ≈ s1 atol = tolerance * sqrt(3n)
+        @test all(i -> isapprox(norm(s[i, :]), 1; atol=20 * eps(T)), 1:n)
+    end
+    lost = [1e-3 0 0 0 0 0; NaN 0 0 0 0 0]
+    _, s = track_spin!(lost, [0 1.0 0; 0 1.0 0], GPULattice(ring, beam; dtype=Float64))
+    @test all(isnan, s[2, :]) && !any(isnan, s[1, :])
+
+    on_orbit = closed_orbit_spin(base, beam)
+    points = on_orbit.orbit[1:1, :] .+ [1e-3 0 1e-3 0 0 0; 5e-4 0 -5e-4 1e-4 0 0; 0 0 0 0 0 0]
+    f = invariant_spin_field(base, points, beam)
+    g = invariant_spin_field(GPULattice(base, beam; dtype=Float64), points, on_orbit; nturns=2048)
+    @test g.n ≈ f.n atol = 1e-8
+    @test g.tune ≈ f.tune atol = 1e-8
+    @test g.plim ≈ f.plim atol = 1e-8
+    @test maximum(g.error) < 1e-6
+    g = invariant_spin_field(GPULattice(base, beam; dtype=Float32), Float32.(points), on_orbit; nturns=1024)
+    @test g.n ≈ f.n atol = 2e-4
+
+    ion = Beam(5e10; mass=2.0e10)
+    @test track!(zeros(1, 6), GPULattice(Lattice([Drift(1.0)]), ion; dtype=Float64)) == zeros(1, 6)
+    @test_throws ArgumentError track_spin!(zeros(1, 6), zeros(1, 3), GPULattice(Lattice([Drift(1.0)]), ion; dtype=Float64))
+    @test_throws ArgumentError track_spin!(zeros(1, 6), zeros(2, 3), GPULattice(ring, beam; dtype=Float64))
+    @test_throws ArgumentError track_spin!(zeros(1, 6), zeros(1, 3), GPULattice(Lattice([Drift(1.0)]), beam; dtype=Float64); nturns=2)
+end
+
 @testset "Beam anomaly and rejected input" begin
     @test Beam(5e9).anomaly ≈ 1.15965218e-3
     @test Beam(kinetic=1e9, mass=M_PROTON).anomaly ≈ 1.792847344
@@ -391,7 +616,7 @@ end
     beam = Beam(5e9)
     @test_throws ArgumentError track_spin(Lattice([Drift(1.0)]), r, S, beam; nturns=2)
     @test_throws ArgumentError closed_orbit_spin(Lattice([Drift(1.0)]), beam)
-    @test_throws ArgumentError spin_map(Lattice([StrongThinGaussianBeam(1e-6, 1e-4, 1e-4)]), r, beam)
+    @test_throws ArgumentError spin_map(Lattice([LorentzBoost(0.01)]), r, beam)
     pitched = Matrix(1.0I, 6, 6)
     pitched[1, 2] = 0.1
     @test_throws ArgumentError spin_map(Lattice([Quadrupole(0.3, 1.0; r1=pitched)]), r, beam)

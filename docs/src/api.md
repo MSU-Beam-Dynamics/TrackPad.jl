@@ -149,6 +149,8 @@ track_spin!
 closed_orbit_spin
 SpinResult
 invariant_spin_field
+radiative_polarization
+SpinPolarization
 ```
 
 ### Momentum Convention

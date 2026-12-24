@@ -190,7 +190,7 @@ end
 
 # Every method reachable from the packed kernel's element dispatch, following the
 # calls left after inlining. Returns the TrackPad methods that can call themselves.
-function recursive_kernel_methods(::Type{T}) where T
+function recursive_kernel_methods(::Type{T}, spin::Bool) where T
     children = Dict{Core.MethodInstance,Vector{Core.MethodInstance}}()
     function visit(mi)
         haskey(children, mi) && return
@@ -206,7 +206,9 @@ function recursive_kernel_methods(::Type{T}) where T
         foreach(visit, callees)
     end
     argtypes = Tuple{typeof(TrackPad._gpu_apply_elem),T,T,T,T,T,T,
-                     Vector{Int32},Matrix{T},Matrix{Int32},Int32,T}
+                     Vector{Int32},Matrix{T},Matrix{Int32},Int32,T,
+                     spin ? SVector{4,T} : Nothing,
+                     spin ? TrackPad.SpinContext{T,Nothing,Nothing} : Nothing}
     root = Base.method_instance(TrackPad._gpu_apply_elem, Base.tuple_type_tail(argtypes))
     visit(root)
     function reaches(from, goal, seen=Set{Core.MethodInstance}())
@@ -223,8 +225,8 @@ end
 # With recursion in a kernel NVIDIA's compiler under-reports the stack it needs,
 # and a Float64 run on CUDA dies with ERROR_ILLEGAL_ADDRESS.
 @testset "No recursion in the packed GPU kernel" begin
-    for T in (Float32, Float64)
-        recursive, visited = recursive_kernel_methods(T)
+    for T in (Float32, Float64), spin in (false, true)
+        recursive, visited = recursive_kernel_methods(T, spin)
         @test visited > 1
         @test isempty(recursive)
     end

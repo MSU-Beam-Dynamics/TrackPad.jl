@@ -9,7 +9,11 @@ rings, and finds for a ring
 
 - the direction ``\hat n_0(s)`` that repeats itself on the closed orbit, and the spin tune;
 - the invariant spin field ``\hat n(\vec z)`` at any phase-space point, with the
-  amplitude-dependent spin tune and the highest polarization a torus can keep.
+  amplitude-dependent spin tune and the highest polarization a torus can keep;
+- for electrons, positrons and muons, the equilibrium polarization by synchrotron radiation and
+  the time in which it builds up.
+
+Tracking and the invariant spin field also run on a GPU.
 
 The orbit is that of [`track`](@ref), bit for bit. The spin has no effect on it.
 
@@ -35,6 +39,10 @@ spin.n0[1, :], spin.tune
 # Ring: the invariant spin field at r
 f = invariant_spin_field(ring, r, beam)
 f.n, f.tune, f.plim, f.error
+
+# Ring: radiative polarization
+p = radiative_polarization(ring, beam)
+p.polarization, p.time / 60           # equilibrium, and minutes to reach it
 ```
 
 The spin components are those along ``x``, ``y`` and ``s`` of the local reference frame.
@@ -52,6 +60,24 @@ invariant_spin_field(ring, co + SVector(1e-3, 0, 1e-3, 0, 0, 5e-4), beam; orbit 
 
 `spin_map` accepts Taylor-series coordinates, which gives the derivatives of the rotation
 with respect to the orbit, and Enzyme differentiates it.
+
+### On a GPU
+
+```julia
+using CUDA                                             # or Metal, with Float32
+
+gl = gpu_adapt(ring, beam, CUDABackend(); dtype = Float64)
+coords, spins = CuArray(coords), CuArray(spins)        # N x 6 and N x 3
+track_spin!(coords, spins, gl; nturns = 1000)
+
+on_orbit = closed_orbit_spin(ring, beam)               # on the CPU
+f = invariant_spin_field(gl, coords, on_orbit; nturns = 4096)
+```
+
+The orbit is that of `track!(coords, gl)` and the spin model that of the CPU. The elements are those
+of [`GPULattice`](@ref), so there is no radiation on the GPU, and no spin flips. The number of turns
+for the invariant spin field is fixed there; `f.error` tells whether it was enough. `Float32`
+gives it to about 1e-4.
 
 ## Conventions
 
@@ -89,18 +115,24 @@ spin tune of the 24 GeV proton ring in the tests (``a\gamma=46``) is converged t
 | `RFCavity`, `AccelCavity` | the accelerating field on a particle with a slope, any energy gain; the transverse fields of the synchronous wave |
 | `CrabCavity` | deflection by the magnetic field of a TM110 mode |
 | `Wiggler` | the field of the element, in the steps of its integrator |
+| `StrongThinGaussianBeam`, `StrongGaussianBeam` | electric and magnetic field of the opposing beam |
 | `Patch`, `YRotation`, `r1`/`r2`, px and py offsets in `t1`/`t2` | the rotation of the frame |
 
-Magnets with `rad=1` or `rad=2` radiate as in `track`, and the spin follows the orbit that
-results: spin diffusion by quantum excitation is included, the Sokolov-Ternov spin flips are
-not. The field of the bunch itself in the `*SC` elements does not act on the spin.
-Collective elements, beam-beam lenses, Lorentz boosts and the GPU are not supported and give
-an error.
+The field of the bunch itself in the `*SC` elements does not act on the spin. Collective elements
+and Lorentz boosts are not supported and give an error.
+
+A beam-beam lens deflects with the electric and the magnetic field of a beam that comes from the
+front, in equal parts at high energy, and turns the spin by ``a\gamma+1-\frac{1}{2(\gamma+1)}``
+times the deflection, where a magnet turns it by ``a\gamma+1`` times. `StrongGaussianBeam` uses the
+speed of the strong beam it is built with, `StrongThinGaussianBeam` that of light.
 
 ``\gamma`` is that of the particle, ``(E_0+\delta_E P_0c)/mc^2``. In a linac, accelerate with
 `RFCavity`, which leaves the gain in ``\delta_E``; `AccelCavity` takes the gain of the reference
-particle out, so the spin downstream would turn as at ``E_0``. As in the orbit, the focusing at the
-two ends of an accelerating structure is left out.
+particle out, so the spin downstream would turn as at ``E_0``. The cavities have the focusing of
+first order in the voltage (see [RF Phase and Charge](@ref rf_phase)). That of second order, from
+the field at the two ends of an accelerating structure, is left out of orbit and spin. In a 1 GeV
+linac with 20 MV/m it changes both by about 1 %; with the end kicks ``\mp qV/(2LE)\,(x,y)`` added by
+hand, TrackPad agrees with Bmad's travelling-wave cavity to 3e-8.
 
 ## Invariant spin field
 
@@ -117,6 +149,37 @@ Turns double until the result changes by less than `tol`. Near a spin resonance 
 and a warning tells when `max_turns` was not enough. For a chaotic orbit there is no such
 average.
 
+## Radiation
+
+Magnets with `rad=1` or `rad=2` radiate as in `track`, and the spin follows the orbit that results.
+Quantum excitation (`rad=2`) spreads the spins: this is the depolarization by radiation. The
+spin flips of the Sokolov-Ternov effect, which polarize the beam, are a separate switch:
+
+```julia
+track_spin!(coords, spins, ring, beam; nturns, sokolov_ternov = :average)   # or :random
+```
+
+With `:average`, `spins` holds the polarization that belongs to each particle and relaxes by the
+equation of Baier, Katkov and Strakhovenko,
+
+```math
+\frac{d\vec P}{dl}=-\frac{5\sqrt3}{8}\frac{r_e\bar\lambda_C\gamma^5}{\beta}\,\kappa^3
+\left[\vec P-\tfrac29\hat v(\hat v\cdot\vec P)-\tfrac{8}{5\sqrt3}\hat u\right],\qquad
+\hat u=-\hat v\times\dot{\hat v}/|\dot{\hat v}| .
+```
+
+With `:random`, single spins flip with the probability of their direction. The build-up takes
+1e7 turns and more, which is too long to track; `radiative_polarization` evaluates the formula of
+Derbenev and Kondratenko on the closed orbit instead, from the same rates and the derivative
+``\partial\hat n/\partial\delta`` of the invariant spin field. That derivative comes from the linear
+motion, so it shows the resonances ``\nu=k\pm Q`` and not those of higher order, such as the
+synchrotron sidebands that matter when ``a\gamma\sigma_\delta`` is not small against ``Q_s``. Tracking
+with `rad=2` contains them all.
+
+A photon takes momentum along the direction of flight, so ``\partial\hat n/\partial\delta`` is taken with
+``p_x`` and ``p_y`` shrinking in proportion. Bmad and Xsuite keep them fixed; the difference is 0.3 %
+in the test ring. The rates hold for ``g`` close to 2 and are refused for hadrons.
+
 ## Comparison with other codes
 
 Pinned in `test/verify_spin.jl`, for 5 GeV electrons (``a\gamma=11.3``) and 24 GeV protons
@@ -131,9 +194,18 @@ Pinned in `test/verify_spin.jl`, for 5 GeV electrons (``a\gamma=11.3``) and 24 G
 | ``\hat n_0`` | Bmad | 1e-9 | 1e-7 |
 | Invariant spin field, 4-D | average of Bmad tracking | 3e-9 | 1e-7 |
 | Invariant spin field, 6-D | Bmad `spin_stroboscope` | 1e-6 | 5e-5 (its convergence) |
+| Rotation by a beam-beam lens, 18 GeV e⁻ on 275 GeV p | Bmad `beambeam` | 1e-10 | 1e-7 |
+| Equilibrium polarization (0.09 and 0.12) | Bmad, Xsuite | 1e-3, 2e-3 of it | |
+| Polarization time without depolarization | Bmad, Xsuite | their digits, 4e-6 | |
 
-The codes differ in two places. The ring is compared without the bend fringe because Bmad leaves
+As a check without the formula, 1000 electrons of 2.5 GeV were tracked for 64000 turns with quantum
+excitation in a ring with a strong solenoid: their polarization fell with a time constant of 3.4e7
+turns, for which `radiative_polarization` gives 3.3e7. The statistical error is 4.5 %.
+
+The codes differ in some places. The ring is compared without the bend fringe because Bmad leaves
 out a term of second order there, the transverse part ``(p_y/p_s)\int B_s\,ds`` of the field
 that bulges out of the magnet. It changes the spin tune of this ring, whose vertical orbit reaches
 4 mm, by 8e-6 (electrons) and 3e-5 (protons); direct integration confirms it. Xsuite leaves out
-the spin rotation by the end fields of bends and solenoids.
+the spin rotation by the end fields of bends and solenoids. For the polarization, both take one
+or a few points per magnet: their bends had to be cut into slices, 8 for Bmad and 40 for Xsuite,
+because the spin turns by 3 rad in a bend of the test ring.

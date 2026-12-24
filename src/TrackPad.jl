@@ -90,7 +90,7 @@ export twissPropagate, periodicEdwardsTengTwiss, twissring
 export gettune, getchrom, twiss, periodic_twiss, transport_twiss, twissline
 export find_closed_orbit_4d, find_closed_orbit_6d
 export track_spin, track_spin!, spin_map, closed_orbit_spin, invariant_spin_field
-export SpinResult
+export SpinResult, radiative_polarization, SpinPolarization
 export gaussian_distribution, matched_gaussian, matched_covariance
 export match_moments!, beam_covariance, projected_emittances, eigenemittances
 export check_lost, drift6, strthinkick, symplectic4_pass

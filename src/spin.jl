@@ -10,16 +10,25 @@ has no effect on the orbit (no Stern-Gerlach force).
 """
 
 export track_spin, track_spin!, spin_map, closed_orbit_spin, invariant_spin_field
-export SpinResult
+export SpinResult, radiative_polarization, SpinPolarization
 
 # =============================================================================
 # Rotations. A rotation by the vector w = (wx, wy, wz) is held as the unit
 # quaternion (cos |w|/2, sin(|w|/2) w/|w|); products act from the left.
+#
+# The state `q` that the element functions carry is such a quaternion, an
+# `SVector{4}`, or the spin itself, an `SVector{3}`. Spin flips need the latter: they are
+# no rotation.
 # =============================================================================
 
 # True where cos and sin(x)/x are taken from their series in x²; tpsa_polyseries.jl
 # decides from the constant term of a series coordinate.
-@inline _small_rotation(w2::Real) = w2 < 0.01
+@inline _small_rotation(w2::Real) = 100 * w2 < 1
+
+# A particle that no longer moves forward has no finite rotation. It is lost; its spin becomes
+# NaN here instead of an error in `cos`.
+@inline _finite_angle(w::Real) = isfinite(w) ? w : oftype(w, NaN)
+@inline _finite_angle(w) = w
 
 function _rotation_quaternion(wx, wy, wz)
     w2 = wx * wx + wy * wy + wz * wz
@@ -28,7 +37,7 @@ function _rotation_quaternion(wx, wy, wz)
         c = 1 - u / 2 * (1 - u / 12 * (1 - u / 30 * (1 - u / 56)))
         s = (1 - u / 6 * (1 - u / 20 * (1 - u / 42 * (1 - u / 72)))) / 2
     else
-        w = sqrt(w2)
+        w = _finite_angle(sqrt(w2))
         c = cos(w / 2)
         s = sin(w / 2) / w
     end
@@ -68,6 +77,9 @@ end
 @noinline _rotate(q::SVector{4}, w) =
     _quaternion_product(_rotation_quaternion(w[1], w[2], w[3]), q)
 
+@inline _rotate(S::SVector{3,<:Real}, w) =
+    _rotate_vector(_rotation_quaternion(w[1], w[2], w[3]), S)
+
 @inline _rotate_y(q::SVector{4,<:Real}, angle) = _turn_y(q, angle)
 @noinline _rotate_y(q::SVector{4}, angle) = _turn_y(q, angle)
 
@@ -75,6 +87,16 @@ end
     c, s = cos(angle / 2), sin(angle / 2)
     return SVector(c * q[1] - s * q[3], c * q[2] + s * q[4],
                    c * q[3] + s * q[1], c * q[4] - s * q[2])
+end
+
+@inline function _rotate_y(S::SVector{3,<:Real}, angle)
+    c, s = cos(angle), sin(angle)
+    return SVector(c * S[1] + s * S[3], S[2], c * S[3] - s * S[1])
+end
+
+@inline function _rotate_s(S::SVector{3,<:Real}, angle)
+    c, s = cos(angle), sin(angle)
+    return SVector(c * S[1] - s * S[2], c * S[2] + s * S[1], S[3])
 end
 
 @inline function _rotate_s(q::SVector{4}, angle)
@@ -87,13 +109,16 @@ end
 # Thomas-BMT rotation of a field integral
 # =============================================================================
 
-# `T` is the element's parameter type, `rad` a `RadiationContext` or `nothing`.
-struct SpinContext{T,R}
+# `T` is the element's parameter type, `rad` a `RadiationContext`, a `_FieldRecorder` or
+# `nothing`, `flips` one of the `_SpinFlips` below or `nothing`.
+struct SpinContext{T,R,F}
     beti::T
     betagamma::T
     anomaly::T
     rad::R
+    flips::F
 end
+SpinContext(beti, betagamma, anomaly, rad) = SpinContext(beti, betagamma, anomaly, rad, nothing)
 
 @inline _spin_gamma(δE, sc::SpinContext) = sc.betagamma * (sc.beti + δE)
 
@@ -120,12 +145,22 @@ function _bmt_vector(bx, by, bs, px, py, δE, sc::SpinContext{T}) where T
            f * (across * bs - along * ps)
 end
 
-# A thin magnetic kick from r0 to r1: the transverse field integral follows from the
-# change of the momentum, and the momentum is the mean of the two, which makes the kick
-# reversible in time.
-@inline function _spin_kick(q, r0::SVector{6}, r1::SVector{6}, sc::SpinContext)
-    return _rotate(q, _bmt_vector(r1[4] - r0[4], r0[2] - r1[2], zero(sc.beti) * r0[1],
-                                  (r0[2] + r1[2]) / 2, (r0[4] + r1[4]) / 2, r0[6], sc))
+# A thin magnetic kick from (px, py) to (px1, py1): the transverse field integral follows
+# from the change of the momentum, and the momentum is the mean of the two, which makes the
+# kick reversible in time.
+@inline _spin_kick(q, px, py, px1, py1, δE, sc::SpinContext) =
+    _rotate(q, _bmt_vector(py1 - py, px - px1, zero(sc.beti) * px, (px + px1) / 2,
+                           (py + py1) / 2, δE, sc))
+@inline _spin_kick(q, r0::SVector{6}, r1::SVector{6}, sc::SpinContext) =
+    _spin_kick(q, r0[2], r0[4], r1[2], r1[4], r0[6], sc)
+
+# The kick of a bend, over which the frame turns by `turn`; the drifts carry the share
+# `design` of the rotation, see `_spin_step`.
+@inline function _spin_bend_kick(q, px, py, px1, py1, δE, turn, design, sc::SpinContext)
+    by = px - px1 + turn * _momentum_norm(δE, sc.beti)
+    wx, wy, wz = _bmt_vector(py1 - py, by, zero(sc.beti) * px, (px + px1) / 2,
+                             (py + py1) / 2, δE, sc)
+    return _rotate(q, (wx, wy + turn - design, wz))
 end
 
 # A hard edge at which the field integral along s is `bs`. If the orbit map contains the
@@ -174,7 +209,7 @@ end
 # In a bend, the drifts carry the rotation -aγ·h·ds that the design field gives a particle
 # in the bent frame, and the kicks what is left. A flat bend is then exact however large
 # aγ·angle is. The kick contains +h·(P/P0) from the frame, hence `by`.
-@inline function _spin_step(r::SVector{6}, q::SVector{4}, SL::T, polynom_a, polynom_b,
+@inline function _spin_step(r::SVector{6}, q::SVector, SL::T, polynom_a, polynom_b,
                             irho::T, max_order::Int, sc::SpinContext{T}) where T
     stages = ((T(DRIFT1), T(KICK1)), (T(DRIFT2), T(KICK2)), (T(DRIFT2), T(KICK1)))
     design = iszero(irho) ? zero(T) * r[6] : -sc.anomaly * irho * _spin_gamma(r[6], sc)
@@ -198,26 +233,106 @@ end
         return r1, _spin_kick(q, r, r1, sc)
     end
     r1 = _exact_kernel(bndthinkick, r, polynom_a, polynom_b, K, irho, max_order, sc.beti)
-    turn = K * irho
-    by = r[2] - r1[2] + turn * _momentum_norm(r[6], sc.beti)
-    wx, wy, wz = _bmt_vector(r1[4] - r[4], by, zero(T) * r[1],
-                             (r[2] + r1[2]) / 2, (r[4] + r1[4]) / 2, r[6], sc)
-    return r1, _rotate(q, (wx, wy + turn - design * K, wz))
+    return r1, _spin_bend_kick(q, r[2], r[4], r1[2], r1[4], r[6], K * irho, design * K, sc)
 end
 
-function _spin_body(r::SVector{6}, q::SVector{4}, L::T, polynom_a, polynom_b, irho::T,
+function _spin_body(r::SVector{6}, q::SVector, L::T, polynom_a, polynom_b, irho::T,
                     max_order::Int, num_steps::Int, rad::Int, sc::SpinContext{T}) where T
-    mode = _check_radiation_mode(rad)
+    mode = _spin_radiation_mode(rad, sc)
     mode == 0 || num_steps > 0 ||
         throw(ArgumentError("radiating thick magnets require num_int_steps > 0"))
     SL = L / num_steps
     for slice in 1:num_steps
-        r0 = r
+        r0, q0 = r, q
         r, q = _spin_step(r, q, SL, polynom_a, polynom_b, irho, max_order, sc)
         mode == 0 && continue
         check_lost(r) && return r, q
-        r = _radiate_slice(r, r0, polynom_a, polynom_b, irho, max_order, SL, sc.rad, mode, slice)
+        r, q = _spin_radiate(r, q, r0, q0, polynom_a, polynom_b, irho, max_order, SL, sc, mode, slice)
         check_lost(r) && return r, q
+    end
+    return r, q
+end
+
+# =============================================================================
+# Radiation: what happens to the orbit and the spin after a slice
+# =============================================================================
+
+# Records the field that a particle meets, for integrals along the orbit; see
+# `radiative_polarization`. Samples are (r, q, bx, by, irho, ds).
+struct _FieldRecorder{S}
+    samples::Vector{S}
+end
+
+@inline _spin_radiation_mode(rad::Int, ::SpinContext) = _check_radiation_mode(rad)
+@inline _spin_radiation_mode(::Int, ::SpinContext{T,<:_FieldRecorder}) where T = 3
+
+abstract type _SpinFlips end
+struct _MeanFlips <: _SpinFlips end
+struct _RandomFlips <: _SpinFlips end
+
+# Rate 5√3/8 rₑ ƛ γ⁵κ³/β per metre of path, and the two directions in it: along the
+# velocity, and `up` = -(v̂ × dv̂/dt), to which the spins turn with the polarization 8/(5√3).
+@inline function _sokolov_ternov(r::SVector{6}, bx, by, bs, classical_radius, compton,
+                                 beti::T, betagamma::T) where T
+    p = _momentum_norm(r[6], beti)
+    ps = _safe_sqrt_pz(p * p - r[2] * r[2] - r[4] * r[4])
+    v = SVector(r[2], r[4], ps) / p
+    b = SVector(bx, by, bs)
+    b = b - dot(b, v) * v
+    field = norm(b)
+    γ = betagamma * (beti + r[6])
+    rate = T(5 * sqrt(3) / 8) * classical_radius * compton * γ^5 * (field / p)^3 *
+           (beti + r[6]) / p
+    return rate, v, iszero(field) ? b : b / field, p / ps
+end
+
+const _ST_POLARIZATION = 8 / (5 * sqrt(3))
+
+@inline _flip(q, r, bx, by, bs, oh, ds, sc::SpinContext{T,R,Nothing}, slice::Int) where {T,R} = q
+
+@inline function _flip(S::SVector{3}, r, bx, by, bs, oh, ds, sc::SpinContext{T}, slice::Int) where T
+    ctx = sc.rad
+    compton = ctx.cq * T(32 * sqrt(3) / 55)
+    rate, v, up, slope = _sokolov_ternov(r, bx, by, bs, ctx.classical_radius, compton,
+                                         sc.beti, sc.betagamma)
+    return _flip(sc.flips, S, rate * abs(ds * oh) * slope, v, up, ctx, slice)
+end
+
+# Baier, Katkov and Strakhovenko: dS/dl = -g [S - 2/9 v̂(v̂·S) - 8/(5√3) up], solved over the
+# slice. S is then the polarization of the particles that share this orbit.
+@inline function _flip(::_MeanFlips, S::SVector{3}, g::T, v, up, ctx, slice::Int) where T
+    along, across = dot(S, v), dot(S, up)
+    rest = S - along * v - across * up
+    decay = exp(-g)
+    limit = T(_ST_POLARIZATION)
+    return decay * rest + exp(-T(7 / 9) * g) * along * v + (limit + (across - limit) * decay) * up
+end
+
+# The same as flips of single spins, with the probability of their direction.
+@inline function _flip(::_RandomFlips, S::SVector{3}, g::T, v, up, ctx, slice::Int) where T
+    length2 = dot(S, S)
+    iszero(length2) && return S
+    chance = g / 2 * (one(T) - T(2 / 9) * dot(S, v)^2 / length2 -
+                      T(_ST_POLARIZATION) * dot(S, up) / sqrt(length2))
+    return _radiation_uniform(ctx, slice) < -expm1(-chance) ? -S : S
+end
+
+@inline function _spin_radiate(r::SVector{6}, q, r0::SVector{6}, q0, polynom_a, polynom_b,
+                               irho, max_order::Int, ds, sc::SpinContext, mode::Int, slice::Int)
+    mid = (r0 + r) / 2
+    bx, by = _normalized_magnetic_field(mid, polynom_a, polynom_b, irho, max_order)
+    q = _flip(q, mid, bx, by, zero(bx), one(irho) + irho * mid[1], ds, sc, slice)
+    return _radiation_kick(r, bx, by, irho, ds, sc.rad, mode, slice, mid), q
+end
+
+# Both ends of the slice, with the weights of Simpson's rule for an even number of slices.
+function _spin_radiate(r::SVector{6}, q, r0::SVector{6}, q0, polynom_a, polynom_b, irho,
+                       max_order::Int, ds, sc::SpinContext{T,<:_FieldRecorder}, mode::Int,
+                       slice::Int) where T
+    first_weight = isodd(slice) ? T(1 / 3) : T(2 / 3)
+    for (at, state, weight) in ((r0, q0, first_weight), (r, q, one(T) - first_weight))
+        bx, by = _normalized_magnetic_field(at, polynom_a, polynom_b, irho, max_order)
+        push!(sc.rad.samples, (at, state, SVector(bx, by, zero(bx)), irho, weight * ds))
     end
     return r, q
 end
@@ -282,16 +397,16 @@ end
 # Elements: `_spin_pass(elem, r, q, sc) -> (r, q)`
 # =============================================================================
 
-_spin_pass(elem::AbstractElement, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::AbstractElement, r::SVector{6}, q::SVector, sc::SpinContext) =
     throw(ArgumentError("spin tracking does not support $(nameof(typeof(elem)))"))
 
-_spin_pass(::Marker, r::SVector{6}, q::SVector{4}, sc::SpinContext) = (r, q)
+_spin_pass(::Marker, r::SVector{6}, q::SVector, sc::SpinContext) = (r, q)
 
 # Phase slip only: no field that would turn the spin.
-_spin_pass(elem::LongitudinalRFMap, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::LongitudinalRFMap, r::SVector{6}, q::SVector, sc::SpinContext) =
     (pass!(elem, r, sc.beti), q)
 
-function _spin_pass(elem::Union{Drift,DriftSC}, r::SVector{6}, q::SVector{4}, sc::SpinContext)
+function _spin_pass(elem::Union{Drift,DriftSC}, r::SVector{6}, q::SVector, sc::SpinContext)
     r, q = _spin_entrance(elem, r, q)
     return _spin_exit(elem, drift6(r, elem.L, sc.beti), q)
 end
@@ -325,7 +440,7 @@ end
 end
 
 function _spin_pass(elem::Union{Quadrupole{T},Sextupole{T},Octupole{T}}, r::SVector{6},
-                    q::SVector{4}, sc::SpinContext{T}) where T
+                    q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     pa, pb = _body_polynoms(elem)
     if !iszero(elem.fringe_entrance)
@@ -340,7 +455,7 @@ function _spin_pass(elem::Union{Quadrupole{T},Sextupole{T},Octupole{T}}, r::SVec
 end
 
 function _spin_pass(elem::Union{QuadrupoleSC{T},SextupoleSC{T},OctupoleSC{T}},
-                    r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+                    r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     pa, pb = _body_polynoms(elem)
     r, q = _spin_body(r, q, elem.L, pa, pb, zero(T), clamp(elem.max_order, 0, 3),
@@ -360,7 +475,7 @@ end
     return r1, _spin_edge(q, r, r1, bs, model == 3, sc)
 end
 
-function _spin_pass(elem::SBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::SBend{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     irho = elem.angle / elem.L
     pa, pb = _body_polynoms(elem)
@@ -379,7 +494,7 @@ function _spin_pass(elem::SBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContex
     return _spin_exit(elem, r, q)
 end
 
-function _spin_pass(elem::SBendSC{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::SBendSC{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     iszero(elem.L) && return _lost_coords(r, T), q
     irho = elem.angle / elem.L
@@ -425,7 +540,7 @@ end
     return r1, _spin_edge(q, r, r1, irho * (r[3] + r1[3]) / 2, true, sc)
 end
 
-function _spin_pass(elem::ExactSBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::ExactSBend{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     irho = elem.angle / elem.L
     pa, pb = _body_polynoms(elem)
@@ -439,14 +554,14 @@ function _spin_pass(elem::ExactSBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinC
     end
     r, q = _spin_wedge(r, q, irho, -elem.e1, sc)
 
-    mode = _check_radiation_mode(elem.rad)
+    mode = _spin_radiation_mode(elem.rad, sc)
     nsteps = mode == 0 ? elem.num_int_steps : max(1, elem.num_int_steps)
     if nsteps == 0
         r, q = _spin_exact_body(r, q, irho, elem.L, sc)
     end
     SL = elem.L / max(1, nsteps)
     for slice in 1:nsteps
-        r0 = r
+        r0, q0 = r, q
         if elem.num_int_steps == 0
             r, q = _spin_exact_body(r, q, irho, SL, sc)
         else
@@ -454,7 +569,7 @@ function _spin_pass(elem::ExactSBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinC
         end
         mode == 0 && continue
         check_lost(r) && return r, q
-        r = _radiate_slice(r, r0, pa, pb, irho, elem.max_order, SL, sc.rad, mode, slice)
+        r, q = _spin_radiate(r, q, r0, q0, pa, pb, irho, elem.max_order, SL, sc, mode, slice)
         check_lost(r) && return r, q
     end
 
@@ -482,14 +597,14 @@ function _lbend_precession(r, h::T, elem::LBend{T}, sc::SpinContext{T}) where T
     return SVector(wx, wy + h, wz)
 end
 
-function _spin_pass(elem::LBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::LBend{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     iszero(elem.L) && return _lost_coords(r, T), q
     irho = elem.angle / elem.L
     none = zero(SVector{4,T})
     r, q = _spin_bend_edge(r, q, edge_fringe_entrance, irho, elem.e1, elem.fint1,
                            elem.full_gap, 1, one(T), none, none, sc)
-    r0 = r
+    r0, q0 = r, q
     ds = elem.L / _LBEND_SPIN_STEPS
     node = sqrt(T(3)) / 6
     for i in 1:_LBEND_SPIN_STEPS
@@ -501,10 +616,10 @@ function _spin_pass(elem::LBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContex
         q = _rotate(q, ds / 2 * (w1 + w2) + node / 2 * ds^2 * cross(w2, w1))
     end
     r = _lbend_body(r0, elem.L, elem.K, elem.angle, elem.by_error, sc.beti)
-    mode = _check_radiation_mode(elem.rad)
+    mode = _spin_radiation_mode(elem.rad, sc)
     if mode != 0 && !check_lost(r)
         pb = SVector{4,T}(irho * elem.by_error, elem.K, zero(T), zero(T))
-        r = _radiate_slice(r, r0, none, pb, irho, 1, elem.L, sc.rad, mode, 1)
+        r, q = _spin_radiate(r, q, r0, q0, none, pb, irho, 1, elem.L, sc, mode, 1)
     end
     r, q = _spin_bend_edge(r, q, edge_fringe_exit, irho, elem.e2, elem.fint2,
                            elem.full_gap, 1, -one(T), none, none, sc)
@@ -512,7 +627,7 @@ function _spin_pass(elem::LBend{T}, r::SVector{6}, q::SVector{4}, sc::SpinContex
 end
 
 # ── Thin and closed-form magnets ──
-function _spin_pass(elem::ThinMultipole{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::ThinMultipole{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     _check_radiation_mode(elem.rad) == 0 || throw(ArgumentError(
         "ThinMultipole has no physical body length for radiation; use a thick multipole"))
     r, q = _spin_entrance(elem, r, q)
@@ -523,7 +638,7 @@ function _spin_pass(elem::ThinMultipole{T}, r::SVector{6}, q::SVector{4}, sc::Sp
     return _spin_exit(elem, r1, q)
 end
 
-function _spin_pass(elem::Corrector{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::Corrector{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     none = zero(SVector{6,T})
     body = Corrector{T,Nothing}(nothing, elem.L, elem.xkick, elem.ykick, none, none,
@@ -535,27 +650,29 @@ end
 # The canonical momentum of a particle in a solenoid is (Px - ks·y/2, Py + ks·x/2) in terms
 # of the kinetic one. The kick by which they differ comes from the radial field at the ends.
 # Inside, the precession is constant in axes that turn with the momentum.
-function _spin_pass(elem::Solenoid{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_pass(elem::Solenoid{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
     none = zero(SVector{6,T})
     body = Solenoid{T,Nothing}(nothing, elem.L, elem.ks, none, none, zero(elem.r1), zero(elem.r2))
     r1 = pass!(body, r, sc.beti)
-    if !iszero(elem.ks)
-        half = elem.ks / 2
-        kinetic(v) = SVector(v[1], v[2] + half * v[3], v[3], v[4] - half * v[1], v[5], v[6])
-        k0, k1 = kinetic(r), kinetic(r1)
-        q = _spin_kick(q, r, k0, sc)
-        p2 = _momentum_norm(r[6], sc.beti)^2
-        ps = _safe_sqrt_pz(p2 - k0[2]^2 - k0[4]^2)
-        turned = elem.ks * elem.L / ps
-        γ = _spin_gamma(r[6], sc)
-        along = sc.anomaly * (γ - one(T)) * ps / p2
-        q = _rotate(q, (turned * along * k0[2], turned * along * k0[4],
-                        -turned * (sc.anomaly * γ - along * ps)))
-        q = _rotate_s(q, -turned)
-        q = _spin_kick(q, k1, r1, sc)
-    end
+    iszero(elem.ks) || (q = _spin_solenoid(q, r, r1, elem.ks, elem.L, sc))
     return _spin_exit(elem, r1, q)
+end
+
+@inline function _spin_solenoid(q, r::SVector{6}, r1::SVector{6}, ks::T, L::T,
+                                sc::SpinContext{T}) where T
+    kx, ky = r[2] + ks / 2 * r[3], r[4] - ks / 2 * r[1]
+    kx1, ky1 = r1[2] + ks / 2 * r1[3], r1[4] - ks / 2 * r1[1]
+    q = _spin_kick(q, r[2], r[4], kx, ky, r[6], sc)
+    p2 = _momentum_norm(r[6], sc.beti)^2
+    ps = _safe_sqrt_pz(p2 - kx^2 - ky^2)
+    turned = _finite_angle(ks * L / ps)
+    γ = _spin_gamma(r[6], sc)
+    along = sc.anomaly * (γ - one(T)) * ps / p2
+    q = _rotate(q, (turned * along * kx, turned * along * ky,
+                    -turned * (sc.anomaly * γ - along * ps)))
+    q = _rotate_s(q, -turned)
+    return _spin_kick(q, kx1, ky1, r1[2], r1[4], r[6], sc)
 end
 
 # ── RF ──
@@ -577,8 +694,11 @@ times the deflection is added for the transverse fields.
     γ1 = _spin_gamma((r0[6] + r1[6] + gain) / 2, sc)
     p0 = _safe_sqrt_pz(γ0 * γ0 - one(T))              # P/(mc)
     p1 = _safe_sqrt_pz(γ1 * γ1 - one(T))
-    f = sc.betagamma * (sc.anomaly * (log(γ1 + p1) - log(γ0 + p0)) +
-                        p1 / (γ1 + one(T)) - p0 / (γ0 + one(T)))
+    # The differences are taken without subtracting two large numbers.
+    u0, u1 = p0 / (γ0 + one(T)), p1 / (γ1 + one(T))   # tanh(η/2)
+    du = 2 * sc.betagamma * gain / ((γ0 + one(T)) * (γ1 + one(T)) * (u0 + u1))
+    w = du / (one(T) - u0 * u1)                       # tanh(Δη/2)
+    f = sc.betagamma * (sc.anomaly * log((one(T) + w) / (one(T) - w)) + du)
     g = across * 2 * sc.betagamma / (p0 + p1)
     return _rotate(q, (f * (r0[4] + r1[4]) / 2 - g * (r1[4] - r0[4]),
                        -f * (r0[2] + r1[2]) / 2 + g * (r1[2] - r0[2]), zero(T) * r0[1]))
@@ -599,11 +719,19 @@ end
 # In the wave that travels with the particle, Bφ = β Er/c: the two forces cancel to 1/γ²,
 # the anomalous part of the precession cancels altogether, and the Thomas term leaves
 # -(γ - 1) times the deflection.
-_spin_pass(elem::Union{RFCavity,AccelCavity}, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::Union{RFCavity,AccelCavity}, r::SVector{6}, q::SVector, sc::SpinContext) =
     _spin_cavity(elem, r, q, γ -> 1 - γ, sc)
 
+# The kick alone, for the packed kernels.
+@inline function _spin_cavity_kick(q, px, py, δE, dpx, dpy, gain, sc::SpinContext{T}) where T
+    none = zero(T)
+    return _spin_gap(q, SVector(none, px, none, py, none, δE),
+                     SVector(none, px + dpx, none, py + dpy, none, δE + gain), gain,
+                     one(T) - _spin_gamma(δE + gain / 2, sc), sc)
+end
+
 # Deflection by the magnetic field on the axis of a TM110 mode.
-_spin_pass(elem::CrabCavity, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::CrabCavity, r::SVector{6}, q::SVector, sc::SpinContext) =
     _spin_cavity(elem, r, q, γ -> 1 + sc.anomaly * γ, sc)
 
 # ── Wiggler ──
@@ -639,16 +767,31 @@ function _spin_wiggler_step(elem::Wiggler{T}, r, q, Zw::T, dl::T, Aw::T, Po::T,
     return r, q, Zw
 end
 
-function _spin_pass(elem::Wiggler{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+function _spin_wiggler_radiate(elem::Wiggler{T}, r, q, Zw::T, dl::T, Aw::T, Po::T,
+                               sc::SpinContext{T}, mode::Int, slice::Int) where T
+    ax, _ = _wig_ax_axpy(elem, r, Zw, Aw, Po)
+    ay, _ = _wig_ay_aypx(elem, r, Zw, Aw, Po)
+    kinetic = SVector(r[1], r[2] - ax, r[3], r[4] - ay, r[5], r[6])
+    b = SVector(_wig_B(elem, r, Zw)) * (-T(C_LIGHT) * abs(elem.charge) / (elem.mass * Po))
+    if sc.rad isa _FieldRecorder
+        push!(sc.rad.samples, (kinetic, q, b, zero(T), dl))
+        return r, q
+    end
+    q = _flip(q, kinetic, b[1], b[2], b[3], one(T), dl, sc, slice)
+    return _wig_radiate(elem, r, Zw, dl, Aw, Po, sc.rad, mode, slice), q
+end
+
+function _spin_pass(elem::Wiggler{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
     r, q = _spin_entrance(elem, r, q)
-    mode = _check_radiation_mode(elem.rad)
+    mode = _spin_radiation_mode(elem.rad, sc)
     Nstep = _wig_period_steps(elem)
-    if mode != 0
+    if sc.rad isa RadiationContext
         sc.rad.mass == elem.mass && sc.rad.charge == elem.charge || throw(ArgumentError(
             "radiating Wiggler energy, mass, and charge must match the tracked Beam"))
     end
     if Nstep > 0
-        Po = mode == 0 ? sqrt((elem.energy / elem.mass)^2 - one(T)) : sc.rad.p0c / sc.rad.mass
+        Po = sc.rad isa RadiationContext ? sc.rad.p0c / sc.rad.mass :
+             sqrt((elem.energy / elem.mass)^2 - one(T))
         Aw = T(C_LIGHT) * elem.lw * elem.Bmax * abs(elem.charge) / (T(2pi) * elem.mass)
         dl = elem.lw / T(elem.Nsteps)
         Zw = zero(T)
@@ -659,7 +802,7 @@ function _spin_pass(elem::Wiggler{T}, r::SVector{6}, q::SVector{4}, sc::SpinCont
                 continue
             end
             r, q, Zw = _spin_wiggler_step(elem, r, q, Zw, dl / 2, Aw, Po, sc)
-            r = _wig_radiate(elem, r, Zw, dl, Aw, Po, sc.rad, mode, slice)
+            r, q = _spin_wiggler_radiate(elem, r, q, Zw, dl, Aw, Po, sc, mode, slice)
             check_lost(r) && return r, q
             r, q, Zw = _spin_wiggler_step(elem, r, q, Zw, dl / 2, Aw, Po, sc)
         end
@@ -668,20 +811,66 @@ function _spin_pass(elem::Wiggler{T}, r::SVector{6}, q::SVector{4}, sc::SpinCont
     return _spin_exit(elem, r, q)
 end
 
+# ── Strong beam ──
+"""
+    _spin_strong_beam(q, px, py, dpx, dpy, δE, strong_beta, sc)
+
+Spin rotation by a beam that comes from the front with the speed `strong_beta` and deflects the
+particle by `(dpx, dpy)`. Its fields are `E` across and `cB = -β_s ŝ × E`; both bend the particle,
+by `qE(1 + ββ_s)`. On the axis the spin turns by
+
+    β [(1 + aγ) β_s + (aγ + γ/(γ+1)) β] / (1 + ββ_s)    →    aγ + 1 - 1/(2(γ+1))    (β, β_s → 1)
+
+times the deflection.
+"""
+function _spin_strong_beam(q, px, py, dpx, dpy, δE, strong_beta, sc::SpinContext{T}) where T
+    γ = _spin_gamma(δE, sc)
+    energy = sc.beti + δE                             # E/(P0 c)
+    p = _momentum_norm(δE, sc.beti)
+    β = p / energy
+    ux, uy = (px + dpx / 2) / energy, (py + dpy / 2) / energy
+    us = _safe_sqrt_pz(β * β - ux * ux - uy * uy)     # velocity / c
+    share = one(T) / (one(T) + β * strong_beta)
+    ex, ey = dpx * share, dpy * share                 # ∫qE dt/P0 and c∫qB dt/P0
+    bx, by = strong_beta * ey, -strong_beta * ex
+    m = one(T) + sc.anomaly * γ
+    v = sc.anomaly * γ * γ / (γ + one(T)) * (ux * bx + uy * by)
+    e = sc.anomaly * γ + γ / (γ + one(T))
+    f = -one(T) / energy
+    return _rotate(q, (f * (m * bx - v * ux + e * us * ey),
+                       f * (m * by - v * uy - e * us * ex),
+                       f * (-v * us - e * (ux * ey - uy * ex))))
+end
+
+function _spin_pass(elem::StrongThinGaussianBeam{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
+    r1 = pass!(elem, r, sc.beti)
+    return r1, _spin_strong_beam(q, r[2], r[4], r1[2] - r[2], r1[4] - r[4], r[6], one(T), sc)
+end
+
+_strong_slice_field(::SVector{6,<:Real}) = gaussian_beam_field
+
+function _spin_pass(elem::StrongGaussianBeam{T}, r::SVector{6}, q::SVector, sc::SpinContext{T}) where T
+    kicked = (q, px, py, dpx, dpy) -> _spin_strong_beam(q, px, py, dpx, dpy, r[6], elem.beta, sc)
+    return _synchro_beam(elem, r, _strong_slice_field(r), kicked, q)
+end
+
 # ── Changes of the reference frame ──
 # `_y_rotation(angle)` turns the momentum by +angle about y, `_x_rotation(angle)` by -angle
 # about x, and `tilt` turns the axes from x towards y.
-function _spin_pass(patch::Patch{T}, r::SVector{6}, q::SVector{4}, sc::SpinContext{T}) where T
+_spin_pass(patch::Patch, r::SVector{6}, q::SVector, sc::SpinContext) =
+    (pass!(patch, r, sc.beti), _spin_patch(q, patch))
+
+@inline function _spin_patch(q, patch::Patch{T}) where T
     iszero(patch.x_pitch) || (q = _rotate(q, (-patch.x_pitch, zero(T), zero(T))))
     iszero(patch.y_pitch) || (q = _rotate_y(q, -patch.y_pitch))
     iszero(patch.tilt) || (q = _rotate_s(q, -patch.tilt))
-    return pass!(patch, r, sc.beti), q
+    return q
 end
 
-_spin_pass(elem::Translation, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::Translation, r::SVector{6}, q::SVector, sc::SpinContext) =
     (pass!(elem, r, sc.beti), q)
 
-_spin_pass(elem::YRotation, r::SVector{6}, q::SVector{4}, sc::SpinContext) =
+_spin_pass(elem::YRotation, r::SVector{6}, q::SVector, sc::SpinContext) =
     (pass!(elem, r, sc.beti), _rotate_y(q, -elem.angle))
 
 # =============================================================================
@@ -696,10 +885,10 @@ function _check_spin_beam(beam::Beam)
 end
 
 @inline function _spin_context(::Type{T}, elem, beam::Beam, seed::Integer, turn::Int,
-                               element::Int, particle::Int) where T
+                               element::Int, particle::Int, flips=nothing) where T
     bi, bg, a = T(beti(beam)), T(beam.beta * beam.gamma), T(beam.anomaly)
     _radiation_mode(elem) == 0 && return SpinContext(bi, bg, a, nothing)
-    return SpinContext(bi, bg, a, _radiation_context(T, beam, seed, turn, element, particle))
+    return SpinContext(bi, bg, a, _radiation_context(T, beam, seed, turn, element, particle), flips)
 end
 
 @inline _identity_rotation(x) = (e = one(x); o = zero(x); SVector(e, o, o, o))
@@ -740,15 +929,15 @@ function spin_map(lat::Lattice, r::SVector{6}, beam::Beam; kwargs...)
 end
 
 # Specializes on the element type, as `_track_element!` does. `q[i]` accumulates.
-function _spin_element!(r::Vector{SVector{6,T}}, q::Vector{SVector{4,T}}, lost,
+function _spin_element!(r::Vector{SVector{6,T}}, q::Vector{SVector{N,T}}, lost,
                         range::UnitRange{Int}, elem::E, beam::Beam, seed::Integer,
-                        turn::Int, element::Int) where {T,E<:AbstractElement}
+                        turn::Int, element::Int, flips::F) where {T,N,E<:AbstractElement,F}
     rap, eap = _elem_apertures(elem)
     check_aperture = _apertures_active(rap, eap)
     P = typeof(get_length(elem))
     @inbounds for i in range
         iszero(lost[i]) || continue
-        sc = _spin_context(P, elem, beam, seed, turn, element, i)
+        sc = _spin_context(P, elem, beam, seed, turn, element, i, flips)
         r1, q1 = _spin_pass(elem, r[i], q[i], sc)
         r[i] = r1
         q[i] = q1
@@ -759,9 +948,9 @@ end
 
 # One pass of the particles in `range`.
 function _spin_turn!(r, q, lost, range::UnitRange{Int}, elements, beam::Beam, seed::Integer,
-                     turn::Int)
+                     turn::Int, flips=nothing)
     for (i, elem) in enumerate(elements)
-        _spin_element!(r, q, lost, range, elem, beam, seed, turn, i)
+        _spin_element!(r, q, lost, range, elem, beam, seed, turn, i, flips)
     end
     return nothing
 end
@@ -780,17 +969,29 @@ passes, in place. `coords` changes exactly as in [`track!`](@ref), whose keyword
 `threaded`, `time`, `dt_turn`, `turn` and `radiation_seed` have the same meaning here; a
 lost particle gets `NaN` coordinates and spin.
 
-`spins` holds the components along `x`, `y` and `s`, of any length: every spin is turned,
-never rescaled. Radiation acts on the spin through the orbit it changes, which includes
-depolarization by quantum excitation (`rad=2`) but not the spin flips of the
-Sokolov-Ternov effect. Collective elements, beam-beam lenses and Lorentz boosts are not
-supported.
+`spins` holds the components along `x`, `y` and `s`, of any length. Radiation (`rad=1`,
+`rad=2`) acts on the spin through the orbit it changes, which includes depolarization by
+quantum excitation. `sokolov_ternov` adds the spin flips in the magnets that radiate:
+
+- `:none` (default): spins are turned, never flipped or rescaled;
+- `:average`: `spins` is the polarization that goes with each particle, a vector no longer than
+  one, which relaxes at the rate of Baier, Katkov and Strakhovenko. Start from zeros to see
+  the build-up; it is free of noise;
+- `:random`: every spin flips at random with the probability of its direction. `radiation_seed`
+  selects the realization.
+
+The build-up takes minutes to hours in a storage ring, 1e7 turns and more;
+[`radiative_polarization`](@ref) gives the equilibrium and its time directly.
+
+Collective elements and Lorentz boosts are not supported.
 """
 function track_spin!(coords::Matrix{T}, spins::Matrix{T}, lat::Lattice, beam::Beam;
                      nturns::Integer=1, lost::Union{Nothing,AbstractVector}=nothing,
                      threaded::Bool=false, time::Real=0.0, dt_turn::Real=0.0,
-                     turn::Integer=0, radiation_seed::Integer=0) where T
+                     turn::Integer=0, radiation_seed::Integer=0,
+                     sokolov_ternov::Symbol=:none) where T
     _check_spin_beam(beam)
+    flips = _spin_flips(sokolov_ternov, lat, beam)
     _check_nturns(lat, nturns, "track_spin!")
     n = size(coords, 1)
     size(coords, 2) == 6 ||
@@ -801,18 +1002,23 @@ function track_spin!(coords::Matrix{T}, spins::Matrix{T}, lat::Lattice, beam::Be
         throw(ArgumentError("lost must have one entry per particle (got $(length(lost)) for $n)"))
     flags = lost === nothing ? fill(false, n) : Vector{Bool}(.!iszero.(lost))
     r = [SVector{6,T}(ntuple(j -> coords[i, j], 6)) for i in 1:n]
-    q = fill(_identity_rotation(zero(T)), n)
+    # Without flips the state is the rotation, which is applied once at the end.
+    start = [SVector{3,T}(spins[i, 1], spins[i, 2], spins[i, 3]) for i in 1:n]
+    q = flips === nothing ? fill(_identity_rotation(zero(T)), n) : copy(start)
     chunks = _spin_chunks(n, threaded)
     for k in 0:nturns-1
         elements = _resolved_elements(lat, TimeContext(Float64(time + k * dt_turn);
                                                        turn=Int(turn) + k))
         _each_chunk(chunks, threaded) do range
-            _spin_turn!(r, q, flags, range, elements, beam, radiation_seed, Int(turn) + k)
+            _spin_turn!(r, q, flags, range, elements, beam, radiation_seed, Int(turn) + k, flips)
+            for i in range
+                q[i] = _renormalize(q[i])
+            end
         end
     end
     for i in 1:n
         s = flags[i] ? fill(T(NaN), SVector{3}) :
-            _rotate_vector(q[i], SVector(spins[i, 1], spins[i, 2], spins[i, 3]))
+            flips === nothing ? _rotate_vector(q[i], start[i]) : q[i]
         coords[i, :] .= r[i]
         spins[i, :] .= s
     end
@@ -820,6 +1026,20 @@ function track_spin!(coords::Matrix{T}, spins::Matrix{T}, lat::Lattice, beam::Be
     lost === nothing || copyto!(lost, flags)
     return coords, spins
 end
+
+function _spin_flips(kind::Symbol, lat::Lattice, beam::Beam)
+    kind === :none && return nothing
+    kind in (:average, :random) || throw(ArgumentError(
+        "sokolov_ternov must be :none, :average or :random, got :$kind"))
+    _check_flip_beam(beam)
+    any(_radiates, lat.elements) || throw(ArgumentError(
+        "sokolov_ternov=:$kind needs magnets that radiate; give them rad=1 or rad=2"))
+    return kind === :average ? _MeanFlips() : _RandomFlips()
+end
+
+_check_flip_beam(beam::Beam) = abs(beam.anomaly) < 0.1 || throw(ArgumentError(
+    "the rates of the Sokolov-Ternov effect hold for g close to 2, as for electrons and " *
+    "muons; this particle has (g-2)/2 = $(beam.anomaly)"))
 
 function _each_chunk(f::F, chunks, threaded::Bool) where F
     if threaded
@@ -1061,6 +1281,26 @@ function invariant_spin_field(lat::Lattice, r::SVector{6,S}, beam::Beam{T}; kwar
     return (; n=SVector{3,U}(f.n), tune=f.tune[1], plim=f.plim[1], error=f.error[1], nturns=f.nturns)
 end
 
+# A unit vector across n0.
+@inline function _across(n0::SVector{3,T}) where T
+    e = abs(n0[3]) < T(0.9) ? SVector{3,T}(0, 0, 1) : SVector{3,T}(1, 0, 0)
+    return normalize(e - dot(e, n0) * n0)
+end
+
+# The field after the rotation `q` from the start, and the angle about it of the spin that
+# started along `start`. The angle is measured from axes that depend on the point in phase
+# space only: `e` without its component along the field there.
+@inline function _precession_angle(q, n, start, e)
+    nk = _rotate_vector(q, n)
+    u = normalize(e - dot(e, nk) * nk)
+    s = _rotate_vector(q, start)
+    return nk, atan(dot(s, cross(nk, u)), dot(s, u))
+end
+
+# Removes the rounding error of the length of a rotation; a spin keeps its length anyway.
+@inline _renormalize(q::SVector{4,T}) where T = q * ((3 - dot(q, q)) / 2)
+@inline _renormalize(S::SVector{3}) = S
+
 # Field at the start, tune and |⟨n⟩| from the rotations `q[k]` of k-1 turns.
 function _average_spin(q, weights::Vector{T}, n0::SVector{3,T}, tune0::T) where T
     turns = length(weights)
@@ -1070,25 +1310,193 @@ function _average_spin(q, weights::Vector{T}, n0::SVector{3,T}, tune0::T) where 
     end
     n = total / norm(total)
 
-    # Angle of a spin about n(z), from axes that depend on z only: `e` without its component
-    # along n(z). Any direction across n0 will do for e.
-    e = abs(n0[3]) < T(0.9) ? SVector{3,T}(0, 0, 1) : SVector{3,T}(1, 0, 0)
-    e = normalize(e - dot(e, n0) * n0)
+    e = _across(n0)
     start = normalize(e - dot(e, n) * n)
     average = zero(SVector{3,T})
     angle0 = zero(T)
     advance = zero(T)
     expected = -T(2pi) * tune0
     for k in 1:turns
-        nk = _rotate_vector(q[k], n)
+        nk, angle = _precession_angle(q[k], n, start, e)
         average += weights[k] * nk
-        # the frame at turn k; the advance of turn k needs turn k + 1
-        u = normalize(e - dot(e, nk) * nk)
-        s = _rotate_vector(q[k], start)
-        angle = atan(dot(s, cross(nk, u)), dot(s, u))
         k > 1 && (advance += weights[k] * (expected + rem(angle - angle0 - expected, T(2pi), RoundNearest)))
         angle0 = angle
     end
     advance /= one(T) - weights[1]
     return n, mod(-advance / T(2pi), one(T)), norm(average)
+end
+
+# =============================================================================
+# Radiative polarization
+# =============================================================================
+
+"""
+    SpinPolarization
+
+Radiative polarization of a stored beam, returned by [`radiative_polarization`](@ref).
+
+- `polarization`: equilibrium polarization along `n0` (Derbenev and Kondratenko); positive
+  means parallel to `n0`
+- `time`: time constant of the approach to it, in seconds
+- `polarization_st`, `time_st`: the same without depolarization
+- `time_depolarization`: time constant of the depolarization alone, in seconds
+- `s`, `n0`: as in [`SpinResult`](@ref)
+- `dn_ddelta`: `(N+1) x 3` matrix, the derivative `γ ∂n/∂γ` of the invariant spin field with
+  respect to the relative energy, on the closed orbit at every element boundary
+- `tune`: spin tune
+"""
+struct SpinPolarization{T}
+    polarization::T
+    time::T
+    polarization_st::T
+    time_st::T
+    time_depolarization::T
+    s::Vector{T}
+    n0::Matrix{T}
+    dn_ddelta::Matrix{T}
+    tune::T
+end
+
+# Enough integration steps, and an even number for Simpson's rule, to follow a spin that
+# turns by `aγ·angle` in the element.
+_polarization_steps(n::Int, turn) = (m = max(n, 4, ceil(Int, abs(turn) / 0.15)); m + isodd(m))
+
+_for_polarization(elem::AbstractElement, aγ) = elem
+_for_polarization(elem::_SLICED_MULTIPOLE, aγ) = _replace_element_fields(elem, (
+    num_int_steps=_polarization_steps(elem.num_int_steps, 0.0), rad=0))
+function _for_polarization(elem::_SLICED_BEND, aγ)
+    n = _polarization_steps(elem.num_int_steps, aγ * elem.angle)
+    elem isa ExactSBend && elem.num_int_steps == 0 && return _replace_element_fields(elem, (
+        num_int_steps=n, rad=0, polynom_a=zero(elem.polynom_a), polynom_b=zero(elem.polynom_b),
+        kick_angle=zero(elem.kick_angle)))
+    return _replace_element_fields(elem, (num_int_steps=n, rad=0))
+end
+_for_polarization(elem::Wiggler, aγ) = Wiggler(elem.L; name=elem.name, lw=elem.lw, Bmax=elem.Bmax,
+    Nsteps=max(elem.Nsteps, 40), By=elem.By, Bx=elem.Bx, energy=elem.energy, mass=elem.mass,
+    charge=elem.charge, t1=elem.t1, t2=elem.t2, r1=elem.r1, r2=elem.r2)
+# The orbit in an `LBend` is one matrix; `SBend` with its field can be sampled inside.
+function _for_polarization(elem::LBend, aγ)
+    h = elem.angle / elem.L
+    return SBend(elem.L, elem.angle, elem.e1, elem.e2; name=elem.name,
+                 polynom_b=[h * elem.by_error, elem.K, 0, 0], fint1=elem.fint1, fint2=elem.fint2,
+                 gap=elem.full_gap, t1=elem.t1, t2=elem.t2, r1=elem.r1, r2=elem.r2,
+                 num_int_steps=_polarization_steps(4, aγ * elem.angle))
+end
+
+# One turn from `r` with samples of the field in the magnets and, with zero length, at every
+# element boundary.
+function _record_turn(elements, r::SVector{6,T}, beam::Beam) where T
+    q = _identity_rotation(zero(T))
+    none = zero(SVector{3,T})
+    samples = [(r, q, none, zero(T), zero(T))]
+    boundary = [1]
+    for elem in elements
+        P = typeof(get_length(elem))
+        sc = SpinContext(P(beti(beam)), P(beam.beta * beam.gamma), P(beam.anomaly),
+                         _FieldRecorder(samples), nothing)
+        r, q = _spin_pass(elem, r, q, sc)
+        check_lost(r) && error("radiative_polarization: a particle next to the closed orbit is lost")
+        push!(samples, (r, q, none, zero(T), zero(T)))
+        push!(boundary, length(samples))
+    end
+    return samples, boundary
+end
+
+"""
+    radiative_polarization(lat, beam; dp=0, orbit=nothing, h=1e-6) -> SpinPolarization
+
+Equilibrium polarization of an electron, positron or muon beam in a ring, and the time in
+which it builds up, from the formula of Derbenev and Kondratenko,
+
+    P = 8/(5√3) · ∮ κ³ û·(n0 - ∂n/∂δ) ds / ∮ κ³ [1 - 2/9 (n0·v̂)² + 11/18 |∂n/∂δ|²] ds,
+
+with the curvature `κ` of the orbit, the direction `û` to which the Sokolov-Ternov effect
+turns the spins, and the derivative `∂n/∂δ` of the invariant spin field with respect to the
+relative energy, all on the closed orbit. `∂n/∂δ` comes from the linear part of the orbit and
+spin motion, so the resonances it shows are those of first order, `ν = k ± Q`.
+
+`dp` and `orbit` select the closed orbit as in [`closed_orbit_spin`](@ref). With an RF cavity and
+its six-dimensional `orbit`, synchrotron motion is included; without, the energy of a particle
+is constant between photons. The magnets radiate whatever their `rad` flags are, and are
+integrated in steps small enough for the spin. `h` is the step of the finite differences.
+
+```julia
+p = radiative_polarization(ring, beam)
+p.polarization, p.time / 60        # equilibrium, and minutes to reach it
+```
+"""
+function radiative_polarization(lat::Lattice, beam::Beam{T}; dp::Real=zero(T),
+                                orbit::Union{Nothing,AbstractVector}=nothing,
+                                h::Real=1e-6) where T
+    _check_spin_beam(beam)
+    _check_flip_beam(beam)
+    _require_periodic(lat, "radiative_polarization")
+    h > 0 || throw(ArgumentError("h must be positive"))
+    aγ = beam.anomaly * beam.gamma
+    elements = [_for_polarization(e, aγ) for e in _resolved_elements(lat, TimeContext(0.0))]
+    fine = Lattice(elements; periodic=true)
+    if orbit !== nothing         # that of the finer steps, next to the given one
+        orbit = find_closed_orbit_6d(fine, beam; x0=SVector{6,T}(orbit))
+    end
+    on_orbit = closed_orbit_spin(fine, beam; dp=dp, orbit=orbit)
+    r0 = SVector{6,T}(on_orbit.orbit[1, :])
+    n0 = SVector{3,T}(on_orbit.n0[1, :])
+
+    centre, boundary = _record_turn(fine.elements, r0, beam)
+    ahead = [first(_record_turn(fine.elements, r0 + T(h) * _unit6(T, j), beam)) for j in 1:6]
+    behind = [first(_record_turn(fine.elements, r0 - T(h) * _unit6(T, j), beam)) for j in 1:6]
+    # derivatives of the orbit and of the transported n0 with respect to the start
+    jacobian(k) = reduce(hcat, ntuple(j -> (ahead[j][k][1] - behind[j][k][1]) / 2T(h), Val(6)))
+    turned(k) = reduce(hcat, ntuple(j -> (_rotate_vector(ahead[j][k][2], n0) -
+                                          _rotate_vector(behind[j][k][2], n0)) / 2T(h), Val(6)))
+
+    # n(z) = n0 + N z with N M = R N + D, in the two directions across n0
+    last_sample = length(centre)
+    e1 = normalize(cross(n0, abs(n0[3]) < 0.9 ? SVector{3,T}(0, 0, 1) : SVector{3,T}(1, 0, 0)))
+    across = hcat(e1, cross(n0, e1))
+    R = across' * _rotation_matrix(centre[last_sample][2]) * across
+    M = jacobian(last_sample)
+    system = kron(M', Matrix{T}(I, 2, 2)) - kron(Matrix{T}(I, 6, 6), Matrix(R))
+    smallest = minimum(svdvals(system))
+    smallest > 1e-9 || throw(ArgumentError(
+        "radiative_polarization: the spin tune $(on_orbit.tune) lies on a resonance ν = k ± Q " *
+        "of first order, where the invariant spin field has no linear part"))
+    N = across * reshape(system \ vec(Matrix(across' * turned(last_sample))), 2, 6)
+
+    function field_slope(k)
+        r, q = centre[k]
+        p = _momentum_norm(r[6], beti(beam))
+        shrink = (beti(beam) + r[6]) / p^2            # of px and py per unit of δE
+        photon = SVector{6,T}(0, r[2] * shrink, 0, r[4] * shrink, 0, 1) * (beti(beam) + r[6])
+        start = jacobian(k) \ photon
+        return _rotate_vector(q, SVector{3,T}(N * start)) + turned(k) * start
+    end
+
+    build_up = source = lost_st = lost_diffusion = zero(T)
+    radius = classical_radius(beam)
+    compton = T(QUANTUM_CONSTANT_EV_M) / beam.mass * T(32 * sqrt(3) / 55)
+    for (k, (r, q, b, irho, weight)) in enumerate(centre)
+        (iszero(weight) || iszero(b)) && continue
+        rate, v, up, slope = _sokolov_ternov(r, b[1], b[2], b[3], radius, compton, beti(beam),
+                                             beam.beta * beam.gamma)
+        w = rate * weight * (one(T) + irho * r[1]) * slope
+        n = _rotate_vector(q, n0)
+        d = field_slope(k)
+        build_up += w * dot(up, n)
+        source -= w * dot(up, d)
+        lost_st += w * (one(T) - T(2 / 9) * dot(n, v)^2)
+        lost_diffusion += w * T(11 / 18) * dot(d, d)
+    end
+    lost_st > 0 || throw(ArgumentError("radiative_polarization: the closed orbit meets no magnetic field"))
+    circumference = total_length(fine)
+    seconds(per_turn) = circumference / (beam.beta * T(C_LIGHT)) / per_turn
+    slopes = Matrix{T}(undef, length(boundary), 3)
+    for (i, k) in enumerate(boundary)
+        slopes[i, :] = field_slope(k)
+    end
+    limit = T(_ST_POLARIZATION)
+    return SpinPolarization{T}(limit * (build_up + source) / (lost_st + lost_diffusion),
+                               seconds(lost_st + lost_diffusion), limit * build_up / lost_st,
+                               seconds(lost_st), seconds(lost_diffusion), on_orbit.s,
+                               on_orbit.n0, slopes, on_orbit.tune)
 end

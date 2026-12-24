@@ -29,10 +29,11 @@ the normative [Physics and Data Conventions](@ref conventions).
 | Smooth optics inside thick elements for plotting | `twiss(...; slices=10)` or `max_step=0.1` | `TwissResult` on the refined lattice |
 | Compute a first-order map | `one_turn_map` or `findm66` | `6 x 6` matrix |
 | Compute closed orbit | `find_closed_orbit_4d/6d` | static vector |
-| Track spins through a line or ring | `track_spin`, `track_spin!(coords, spins, lat, beam; nturns)` | coordinates and `N x 3` spins (CPU only) |
+| Track spins through a line or ring | `track_spin`, `track_spin!(coords, spins, lat, beam; nturns)` | coordinates and `N x 3` spins; `track_spin!(coords, spins, gpulattice)` on a GPU |
 | Compute the spin rotation of a line or one turn | `spin_map(lat, r, beam)` | `(r_out, 3 x 3 rotation)` |
 | Compute the closed-orbit spin direction and spin tune | `closed_orbit_spin` | `SpinResult` |
 | Compute the invariant spin field or amplitude-dependent spin tune | `invariant_spin_field` | `(; n, tune, plim, error, nturns)` |
+| Compute the equilibrium radiative polarization and its build-up time | `radiative_polarization` | `SpinPolarization` |
 | Read PALS or MAD-X | `read_pals`, `read_madx` | `(Lattice, Beam)` |
 | Compute derivatives for many particles | Enzyme batch APIs | preallocated arrays |
 | Compute a TPSA map | `tpsa_map` | six TPSA outputs |

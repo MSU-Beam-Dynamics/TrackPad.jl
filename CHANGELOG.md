@@ -11,9 +11,15 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **Spin.** `track_spin`, `track_spin!` and `spin_map` transport the spin through lines and rings
   by the Thomas-BMT equation, along the orbit of `track`; `closed_orbit_spin` gives the
   periodic direction `n0(s)` and the spin tune of a ring, and `invariant_spin_field` the field
-  `n(z)` at any phase-space point with the amplitude-dependent spin tune. Compared with Bmad,
-  Xsuite and direct integration; see the new page on spin. CPU only. `Beam` has a new last
-  field and keyword `anomaly`, `(g-2)/2`, set from the mass for common particles.
+  `n(z)` at any phase-space point with the amplitude-dependent spin tune. Beam-beam lenses
+  turn the spin too. Compared with Bmad, Xsuite and direct integration; see the new page on
+  spin. `Beam` has a new last field and keyword `anomaly`, `(g-2)/2`, set from the mass for
+  common particles.
+- **Radiative polarization.** `radiative_polarization` gives the equilibrium polarization of an
+  electron ring and its build-up time (Derbenev and Kondratenko), and
+  `track_spin!(...; sokolov_ternov=:average)` or `:random` adds the spin flips to tracking.
+- **Spin on the GPU.** `track_spin!(coords, spins, gl)` and `invariant_spin_field(gl, coords,
+  on_orbit)` for a `GPULattice`, which has two new last fields, `betagamma` and `anomaly`.
 - **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
   `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
   now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field

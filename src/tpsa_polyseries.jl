@@ -45,25 +45,11 @@ function pass!(elem::StrongThinGaussianBeam{T,N}, r::SVector{6,CTPS{T}}, beti::T
     return SVector{6,CTPS{T}}(r[1], r[2] + elem.amplitude * Ex, r[3], r[4] + elem.amplitude * Ey, r[5], r[6])
 end
 
-function pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,CTPS{T}}, beti::T) where {T,N,V}
-    elem.nzslice <= 0 && return r
-    x = r[1]; px = r[2]; y = r[3]; py = r[4]
-    @inbounds for i in 1:elem.nzslice
-        npar = i <= length(elem.zslice_npar) ? elem.zslice_npar[i] : T(elem.num_particle) / T(elem.nzslice)
-        zc = i <= length(elem.zslice_center) ? elem.zslice_center[i] : zero(T)
-        xoff = i <= length(elem.xoffsets) ? elem.xoffsets[i] : zero(T)
-        yoff = i <= length(elem.yoffsets) ? elem.yoffsets[i] : zero(T)
-        sstar = (r[5] - zc) / 2
-        xc = x + px * sstar
-        yc = y + py * sstar
-        Ex, Ey = _tpsa_beam_field(xc - xoff, yc - yoff, elem.beamsize[1], elem.beamsize[2], "StrongGaussianBeam")
-        px = px + (elem.kick_scale * npar) * Ex
-        py = py + (elem.kick_scale * npar) * Ey
-        x = xc - px * sstar
-        y = yc - py * sstar
-    end
-    return SVector{6,CTPS{T}}(x, px, y, py, r[5], r[6])
-end
+_strong_slice_field(::SVector{6,<:CTPS}) =
+    (x, y, sx, sy) -> _tpsa_beam_field(x, y, sx, sy, "StrongGaussianBeam")
+
+pass!(elem::StrongGaussianBeam{T,N,V}, r::SVector{6,CTPS{T}}, beti::T) where {T,N,V} =
+    first(_synchro_beam(elem, r, _strong_slice_field(r), (q, _...) -> q, nothing))
 
 # ── LongitudinalRLCWake / LongitudinalWake ──
 # Collective elements: the wake potential is the convolution of the wake Green

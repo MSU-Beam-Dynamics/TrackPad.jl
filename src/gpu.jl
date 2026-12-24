@@ -131,6 +131,8 @@ struct GPULattice{T,
     n_elems    :: Int32
     beti       :: T           # 1/β from Beam
     periodic   :: Bool
+    betagamma  :: T           # βγ and (g-2)/2 from Beam, for spin tracking only
+    anomaly    :: T
 end
 
 Adapt.@adapt_structure GPULattice
@@ -291,12 +293,26 @@ end
     return px_new, py_new, z_new
 end
 
+# The spin is an optional state of the packed kernels: `q` is the rotation since the start
+# of the turn and `sc` a `SpinContext`, or both are `nothing`, which compiles to the kernel
+# without spin. `_gpu_spin(f, q, args...)` is `f(q, args...)`, or `nothing` without spin.
+@inline _gpu_spin(f::F, ::Nothing, args...) where F = nothing
+@inline _gpu_spin(f::F, q::SVector, args::Vararg{Any,N}) where {F,N} = f(q, args...)
+
+@inline _gpu_design(::Nothing, irho, d) = nothing
+@inline _gpu_design(sc::SpinContext, irho, d) = -sc.anomaly * irho * _spin_gamma(d, sc)
+@inline _gpu_scale(::Nothing, L) = nothing
+@inline _gpu_scale(design, L) = design * L
+
 # Dipole edge: the scalar maps, with the fringe model (1, 2 or 3) read from the
-# element's fringe slot.
+# element's fringe slot. `sign` is +1 at the entrance and -1 at the exit.
 @inline function _gpu_edge(edge::F, x::T, px::T, y::T, py::T, z::T, d::T,
-                             irho::T, e::T, fint::T, gap::T, method::T, beti::T) where {F,T}
-    r = edge(SVector{6,T}(x, px, y, py, z, d), irho, e, fint, gap, unsafe_trunc(Int, method), beti)
-    return r[1], r[2], r[3], r[4], r[5]
+                             irho::T, e::T, fint::T, gap::T, method::T, beti::T,
+                             pa0::T, pb0::T, sign::T, q, sc) where {F,T}
+    r0 = SVector{6,T}(x, px, y, py, z, d)
+    r = edge(r0, irho, e, fint, gap, unsafe_trunc(Int, method), beti)
+    q = _gpu_spin(_spin_edge, q, r0, r, sign*((irho + pb0)*y + pa0*x), method == T(3), sc)
+    return r[1], r[2], r[3], r[4], r[5], q
 end
 
 # 4th-order Yoshida symplectic integrator — straight element
@@ -304,7 +320,7 @@ end
                               L::T, beti::T,
                               pa0::T, pa1::T, pa2::T, pa3::T,
                               pb0::T, pb1::T, pb2::T, pb3::T,
-                              nsteps::Int32) where T
+                              nsteps::Int32, q, sc) where T
     SL = L / T(nsteps)
     L1 = SL * T(0.6756035959798286638)
     L2 = SL * T(-0.1756035959798286639)
@@ -314,14 +330,20 @@ end
     while s < nsteps
         s += Int32(1)
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L1, beti)
-        px, py = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1)
+        px1, py1 = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1)
+        q = _gpu_spin(_spin_kick, q, px, py, px1, py1, d, sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L2, beti)
-        px, py = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K2)
+        px1, py1 = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K2)
+        q = _gpu_spin(_spin_kick, q, px, py, px1, py1, d, sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L2, beti)
-        px, py = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1)
+        px1, py1 = _gpu_strkick(px, py, x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1)
+        q = _gpu_spin(_spin_kick, q, px, py, px1, py1, d, sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L1, beti)
     end
-    return x, px, y, py, z, d
+    return x, px, y, py, z, d, q
 end
 
 # 4th-order Yoshida symplectic integrator — bend element (uses bndthinkick)
@@ -329,24 +351,35 @@ end
                                    L::T, beti::T,
                                    pa0::T, pa1::T, pa2::T, pa3::T,
                                    pb0::T, pb1::T, pb2::T, pb3::T,
-                                   irho::T, nsteps::Int32) where T
+                                   irho::T, nsteps::Int32, q, sc) where T
     SL = L / T(nsteps)
     L1 = SL * T(0.6756035959798286638)
     L2 = SL * T(-0.1756035959798286639)
     K1 = SL * T(1.351207191959657328)
     K2 = SL * T(-1.702414383919314656)
+    design = _gpu_design(sc, irho, d)       # spin rotation per metre carried by the drifts
     s = Int32(0)
     while s < nsteps
         s += Int32(1)
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L1, beti)
-        px, py, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1, irho, beti)
+        q = _gpu_spin(_rotate_y, q, _gpu_scale(design, L1))
+        px1, py1, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1, irho, beti)
+        q = _gpu_spin(_spin_bend_kick, q, px, py, px1, py1, d, K1*irho, _gpu_scale(design, K1), sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L2, beti)
-        px, py, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K2, irho, beti)
+        q = _gpu_spin(_rotate_y, q, _gpu_scale(design, L2))
+        px1, py1, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K2, irho, beti)
+        q = _gpu_spin(_spin_bend_kick, q, px, py, px1, py1, d, K2*irho, _gpu_scale(design, K2), sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L2, beti)
-        px, py, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1, irho, beti)
+        q = _gpu_spin(_rotate_y, q, _gpu_scale(design, L2))
+        px1, py1, z = _gpu_bndkick(px, py, z, x, y, d, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, K1, irho, beti)
+        q = _gpu_spin(_spin_bend_kick, q, px, py, px1, py1, d, K1*irho, _gpu_scale(design, K1), sc)
+        px, py = px1, py1
         x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L1, beti)
+        q = _gpu_spin(_rotate_y, q, _gpu_scale(design, L1))
     end
-    return x, px, y, py, z, d
+    return x, px, y, py, z, d, q
 end
 
 # Solenoid body map (linearised transverse dynamics, exact energy conversion)
@@ -464,12 +497,20 @@ end
 @inline function _gpu_track_all(x::T, px::T, y::T, py::T, z::T, d::T,
                                   etypes, fparams, iparams,
                                   n_elems::Int32, beti::T) where T
-    for i in Int32(1):n_elems
-        x, px, y, py, z, d = _gpu_apply_elem(x, px, y, py, z, d,
-                                               etypes, fparams, iparams,
-                                               i, beti)
-    end
+    x, px, y, py, z, d, _ = _gpu_track_all(x, px, y, py, z, d, etypes, fparams, iparams,
+                                            n_elems, beti, nothing, nothing)
     return x, px, y, py, z, d
+end
+
+@inline function _gpu_track_all(x::T, px::T, y::T, py::T, z::T, d::T,
+                                  etypes, fparams, iparams,
+                                  n_elems::Int32, beti::T, q, sc) where T
+    for i in Int32(1):n_elems
+        x, px, y, py, z, d, q = _gpu_apply_elem(x, px, y, py, z, d,
+                                                  etypes, fparams, iparams,
+                                                  i, beti, q, sc)
+    end
+    return x, px, y, py, z, d, q
 end
 
 @inline function _gpu_track_all_sweep(x::T, px::T, y::T, py::T, z::T, d::T,
@@ -477,11 +518,11 @@ end
                                        n_elems::Int32, beti::T) where T
     for i in Int32(1):n_elems
         if iszero(@inbounds varied_elements[i])
-            x, px, y, py, z, d = _gpu_apply_elem(
-                x, px, y, py, z, d, etypes, params.base, iparams, i, beti)
+            x, px, y, py, z, d, _ = _gpu_apply_elem(
+                x, px, y, py, z, d, etypes, params.base, iparams, i, beti, nothing, nothing)
         else
-            x, px, y, py, z, d = _gpu_apply_elem(
-                x, px, y, py, z, d, etypes, params, iparams, i, beti)
+            x, px, y, py, z, d, _ = _gpu_apply_elem(
+                x, px, y, py, z, d, etypes, params, iparams, i, beti, nothing, nothing)
         end
     end
     return x, px, y, py, z, d
@@ -493,7 +534,7 @@ end
 
 @inline function _gpu_apply_elem(x::T, px::T, y::T, py::T, z::T, d::T,
                                    etypes, fparams, iparams,
-                                   i::Int32, beti::T) where T
+                                   i::Int32, beti::T, q, sc) where T
     etype  = @inbounds etypes[i]
     L      = @inbounds fparams[1, i]
     nsteps = @inbounds iparams[1, i]
@@ -519,6 +560,7 @@ end
         )
         r = pass!(patch, SVector{6,T}(x, px, y, py, z, d), beti)
         x = r[1]; px = r[2]; y = r[3]; py = r[4]; z = r[5]; d = r[6]
+        q = _gpu_spin(_spin_patch, q, patch)
 
     elseif etype == GPU_QUAD || etype == GPU_SEXT || etype == GPU_OCT
         k   = @inbounds fparams[2, i]
@@ -528,9 +570,9 @@ end
         pb1 = @inbounds fparams[8, i] + (etype == GPU_QUAD ? k       : zero(T))
         pb2 = @inbounds fparams[9, i] + (etype == GPU_SEXT ? k/T(2)  : zero(T))
         pb3 = @inbounds fparams[10,i] + (etype == GPU_OCT  ? k/T(6)  : zero(T))
-        x, px, y, py, z, d = _gpu_symp4(x, px, y, py, z, d, L, beti,
-                                          pa0, pa1, pa2, pa3,
-                                          pb0, pb1, pb2, pb3, nsteps)
+        x, px, y, py, z, d, q = _gpu_symp4(x, px, y, py, z, d, L, beti,
+                                             pa0, pa1, pa2, pa3,
+                                             pb0, pb1, pb2, pb3, nsteps, q, sc)
 
     elseif etype == GPU_SBEND
         angle  = @inbounds fparams[2, i]
@@ -550,16 +592,18 @@ end
         fringe_x = @inbounds fparams[18,i]
 
         if fringe_e != zero(T)
-            x, px, y, py, z = _gpu_edge(edge_fringe_entrance, x, px, y, py, z, d,
-                                         irho, e1, fint1, gap, fringe_e, beti)
+            x, px, y, py, z, q = _gpu_edge(edge_fringe_entrance, x, px, y, py, z, d,
+                                            irho, e1, fint1, gap, fringe_e, beti,
+                                            pa0, pb0, one(T), q, sc)
         end
-        x, px, y, py, z, d = _gpu_symp4_bend(x, px, y, py, z, d, L, beti,
-                                               pa0, pa1, pa2, pa3,
-                                               pb0, pb1, pb2, pb3,
-                                               irho, nsteps)
+        x, px, y, py, z, d, q = _gpu_symp4_bend(x, px, y, py, z, d, L, beti,
+                                                  pa0, pa1, pa2, pa3,
+                                                  pb0, pb1, pb2, pb3,
+                                                  irho, nsteps, q, sc)
         if fringe_x != zero(T)
-            x, px, y, py, z = _gpu_edge(edge_fringe_exit, x, px, y, py, z, d,
-                                         irho, e2, fint2, gap, fringe_x, beti)
+            x, px, y, py, z, q = _gpu_edge(edge_fringe_exit, x, px, y, py, z, d,
+                                            irho, e2, fint2, gap, fringe_x, beti,
+                                            pa0, pb0, -one(T), q, sc)
         end
 
     elseif etype == GPU_RFCAV
@@ -577,6 +621,7 @@ end
             k     = T(2*pi) * freq / T(2.99792458e8)
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
             dpx, dpy, dd = _rf_gap_kick(x, y, phase, charge * volt / p0c, k, beti)
+            q = _gpu_spin(_spin_cavity_kick, q, px, py, d, dpx, dpy, dd, sc)
             px += dpx; py += dpy; d += dd
         end
         if L > zero(T)
@@ -595,12 +640,17 @@ end
                   px*px + py*py + px*xkick + py*ykick) / T(2)
         x  = x  + NormL * (px + xkick/T(2))
         y  = y  + NormL * (py + ykick/T(2))
+        q = _gpu_spin(_spin_kick, q, px, py, px + xkick, py + ykick, d, sc)
         px = px + xkick
         py = py + ykick
 
     elseif etype == GPU_SOL
         ks = @inbounds fparams[2, i]
+        r0 = SVector{6,T}(x, px, y, py, z, d)
         x, px, y, py, z, d = _gpu_solenoid(x, px, y, py, z, d, L, ks, beti)
+        if ks != zero(T)
+            q = _gpu_spin(_spin_solenoid, q, r0, SVector{6,T}(x, px, y, py, z, d), ks, L, sc)
+        end
 
     elseif etype == GPU_THIN
         pa0 = @inbounds fparams[2, i]; pa1 = @inbounds fparams[3, i]
@@ -610,9 +660,11 @@ end
         if L != zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
         end
-        px, py = _gpu_strkick(px, py, x, y,
-                               pa0, pa1, pa2, pa3,
-                               pb0, pb1, pb2, pb3, one(T))
+        px1, py1 = _gpu_strkick(px, py, x, y,
+                                 pa0, pa1, pa2, pa3,
+                                 pb0, pb1, pb2, pb3, one(T))
+        q = _gpu_spin(_spin_kick, q, px, py, px1, py1, d, sc)
+        px, py = px1, py1
         if L != zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
         end
@@ -623,11 +675,12 @@ end
         sx  = @inbounds fparams[3, i]; sy = @inbounds fparams[4, i]
         xo  = @inbounds fparams[5, i]; yo = @inbounds fparams[6, i]
         Ex, Ey = gaussian_beam_field(x - xo, y - yo, sx, sy)
+        q = _gpu_spin(_spin_strong_beam, q, px, py, amplitude * Ex, amplitude * Ey, d, one(T), sc)
         px += amplitude * Ex
         py += amplitude * Ey
     end  # GPULattice construction guarantees a supported element type code.
 
-    return x, px, y, py, z, d
+    return x, px, y, py, z, d, q
 end
 
 # ============================================================
@@ -804,6 +857,7 @@ function GPULattice(lat::Lattice, beam::Beam = Beam(1e9); dtype::Type{T} = Float
 
     return GPULattice(
         etypes_v, fparams_m, iparams_m, Int32(n), T(beti(beam)), lat.periodic,
+        T(beam.beta * beam.gamma), T(beam.anomaly),
     )
 end
 
@@ -1039,6 +1093,187 @@ Positional spelling of [`track!(coords, gl; nturns)`](@ref track!).
 """
 batch_linepass!(coords::AbstractMatrix{T}, gl::GPULattice{T},
                 nturns::Integer = 1) where T = track!(coords, gl; nturns=nturns)
+
+# ============================================================
+# Spin
+# ============================================================
+
+@inline _load(a, j, ::Val{N}) where N = SVector(ntuple(k -> (@inbounds a[j, k]), Val(N)))
+@inline function _store!(a, j, v::SVector{N}) where N
+    Base.Cartesian.@nexprs 6 k -> (k <= N && (@inbounds a[j, k] = v[k]))
+    return nothing
+end
+
+# One turn of one particle with the rotation of its spin, NaN for a particle outside the
+# limits of `check_lost`. (`track!` leaves such coordinates as they are, NaN or very large.)
+@inline function _gpu_spin_turn(r::SVector{6,T}, q, etypes, fparams, iparams, n_elems::Int32,
+                                sc::SpinContext{T}) where T
+    x, px, y, py, z, d, q = _gpu_track_all(r[1], r[2], r[3], r[4], r[5], r[6], etypes,
+                                            fparams, iparams, n_elems, sc.beti, q, sc)
+    q = _renormalize(q)
+    kept = abs(x) <= T(COORD_LIMIT) && abs(y) <= T(COORD_LIMIT) &&
+           abs(px) <= T(ANGLE_LIMIT) && abs(py) <= T(ANGLE_LIMIT)
+    return SVector(x, px, y, py, z, d), kept ? q : q * T(NaN)
+end
+
+@kernel function _gpu_spin_kernel!(coords, spins, @Const(etypes), @Const(fparams),
+                                   @Const(iparams), n_elems::Int32, sc)
+    j = @index(Global, Linear)
+    q = _identity_rotation(sc.beti)
+    r, q = _gpu_spin_turn(_load(coords, j, Val(6)), q, etypes, fparams, iparams, n_elems, sc)
+    _store!(coords, j, r)
+    _store!(spins, j, _rotate_vector(q, _load(spins, j, Val(3))))
+end
+
+function _spin_context(gl::GPULattice{T}) where T
+    isfinite(gl.anomaly) || throw(ArgumentError(
+        "the anomalous magnetic moment of the particle is not known; build the GPULattice " *
+        "with Beam(...; anomaly=(g-2)/2)"))
+    return SpinContext(gl.beti, gl.betagamma, gl.anomaly, nothing)
+end
+
+"""
+    track_spin!(coords, spins, gl::GPULattice; nturns = 1) -> (coords, spins)
+
+Track an `N x 6` matrix of coordinates and an `N x 3` matrix of spins through a packed
+[`GPULattice`](@ref), in place. Both live on the device of `gl`; build it with
+[`gpu_adapt`](@ref) from a `Beam` whose `anomaly` is known.
+
+The orbit is that of [`track!`](@ref)`(coords, gl)`, and the spin follows the same model as on
+the CPU for every element that the packed lattice supports, beam-beam lenses included.
+Radiation, and with it spin flips, is not available on the GPU.
+"""
+function track_spin!(coords::AbstractMatrix{T}, spins::AbstractMatrix{T}, gl::GPULattice{T};
+                     nturns::Integer=1) where T
+    nturns >= 0 || throw(ArgumentError("nturns must be nonnegative"))
+    nturns <= 1 || gl.periodic || throw(ArgumentError(
+        "track_spin!: tracking $(nturns) turns requires a periodic GPULattice"))
+    n = size(coords, 1)
+    size(coords, 2) == 6 ||
+        throw(ArgumentError("coords must be an N x 6 matrix, got $(size(coords))"))
+    size(spins) == (n, 3) ||
+        throw(ArgumentError("spins must be a $n x 3 matrix, got $(size(spins))"))
+    backend = get_backend(coords)
+    kernel = _gpu_spin_kernel!(backend, _batch_workgroup(backend))
+    sc = _spin_context(gl)
+    for _ in 1:nturns
+        kernel(coords, spins, gl.elem_types, gl.fparams, gl.iparams, gl.n_elems, sc; ndrange=n)
+        KernelAbstractions.synchronize(backend)
+    end
+    return coords, spins
+end
+
+# First pass of the invariant spin field: `sums` accumulates n0 carried back to the start,
+# with the weights of the whole average (1:3) and of its first half (4:6).
+@kernel function _gpu_field_kernel!(coords, rotations, sums, @Const(etypes), @Const(fparams),
+                                    @Const(iparams), n_elems::Int32, sc, n0, weight, weight_half)
+    j = @index(Global, Linear)
+    q = _load(rotations, j, Val(4))
+    back = _rotate_vector(_quaternion_inverse(q), n0)
+    a = _load(sums, j, Val(6))
+    _store!(sums, j, SVector(a[1] + weight * back[1], a[2] + weight * back[2], a[3] + weight * back[3],
+                             a[4] + weight_half * back[1], a[5] + weight_half * back[2],
+                             a[6] + weight_half * back[3]))
+    r, q = _gpu_spin_turn(_load(coords, j, Val(6)), q, etypes, fparams, iparams, n_elems, sc)
+    _store!(coords, j, r)
+    _store!(rotations, j, q)
+end
+
+# Second pass, with the field at the start known: `sums` accumulates ⟨n⟩ (1:3) and the phase
+# advance per turn (4); (5) keeps the angle of the turn before.
+@kernel function _gpu_tune_kernel!(coords, rotations, sums, @Const(field), @Const(etypes),
+                                   @Const(fparams), @Const(iparams), n_elems::Int32, sc, e,
+                                   expected, weight, first_turn::Bool)
+    j = @index(Global, Linear)
+    T = eltype(coords)
+    q = _load(rotations, j, Val(4))
+    n = _load(field, j, Val(3))
+    start = normalize(e - dot(e, n) * n)
+    nk, angle = _precession_angle(q, n, start, e)
+    a = _load(sums, j, Val(6))
+    turned = angle - a[5] - expected
+    turned -= T(2pi) * round(turned / T(2pi))
+    advance = first_turn ? a[4] : a[4] + weight * (expected + turned)
+    _store!(sums, j, SVector(a[1] + weight * nk[1], a[2] + weight * nk[2], a[3] + weight * nk[3],
+                             advance, angle, a[6]))
+    r, q = _gpu_spin_turn(_load(coords, j, Val(6)), q, etypes, fparams, iparams, n_elems, sc)
+    _store!(coords, j, r)
+    _store!(rotations, j, q)
+end
+
+"""
+    invariant_spin_field(gl::GPULattice, coords, on_orbit::SpinResult; nturns=2048)
+        -> (; n, tune, plim, error, nturns)
+
+The invariant spin field at the rows of `coords`, an `N x 6` matrix on the device of `gl`, by
+stroboscopic averaging over `nturns` turns on the device. `on_orbit` is the result of
+[`closed_orbit_spin`](@ref) for the same lattice and beam. The results are host arrays with the
+meaning they have for a [`Lattice`](@ref); `coords` is not changed.
+
+The number of turns is fixed. `error` is the difference between the field from all turns and that
+from the first half of them; repeat with more turns where it is too large.
+
+```julia
+on_orbit = closed_orbit_spin(ring, beam)
+gl = gpu_adapt(ring, beam, CUDABackend(); dtype = Float64)
+f = invariant_spin_field(gl, CuArray(coords), on_orbit; nturns = 4096)
+```
+"""
+function invariant_spin_field(gl::GPULattice{T}, coords::AbstractMatrix{T}, on_orbit::SpinResult;
+                              nturns::Integer=2048) where T
+    gl.periodic || throw(ArgumentError("invariant_spin_field requires a periodic GPULattice"))
+    nturns >= 32 || throw(ArgumentError("nturns must be at least 32"))
+    size(coords, 2) == 6 ||
+        throw(ArgumentError("coords must be an N x 6 matrix, got $(size(coords))"))
+    n = size(coords, 1)
+    backend = get_backend(coords)
+    group = _batch_workgroup(backend)
+    sc = _spin_context(gl)
+    n0 = SVector{3,T}(on_orbit.n0[1, :])
+    half = nturns ÷ 2
+    weights = T.(_average_weights(Float64, Int(nturns)))
+    weights_half = [T.(_average_weights(Float64, Int(half))); zeros(T, nturns - half)]
+    rotations = KernelAbstractions.allocate(backend, T, n, 4)
+    sums = KernelAbstractions.allocate(backend, T, n, 6)
+    at = similar(coords)
+
+    function restart!()
+        copyto!(at, coords)
+        fill!(rotations, zero(T))
+        fill!(view(rotations, :, 1), one(T))
+        fill!(sums, zero(T))
+    end
+    restart!()
+    average! = _gpu_field_kernel!(backend, group)
+    for k in 1:nturns
+        average!(at, rotations, sums, gl.elem_types, gl.fparams, gl.iparams, gl.n_elems, sc, n0,
+                 weights[k], weights_half[k]; ndrange=n)
+        KernelAbstractions.synchronize(backend)
+    end
+    raw = Array(sums)
+    field = Matrix{T}(undef, n, 3)
+    change = Vector{T}(undef, n)
+    for i in 1:n
+        whole = normalize(SVector{3,T}(raw[i, 1], raw[i, 2], raw[i, 3]))
+        field[i, :] = whole
+        change[i] = norm(whole - normalize(SVector{3,T}(raw[i, 4], raw[i, 5], raw[i, 6])))
+    end
+
+    on_device = KernelAbstractions.allocate(backend, T, n, 3)
+    copyto!(on_device, field)
+    restart!()
+    advance! = _gpu_tune_kernel!(backend, group)
+    expected = -T(2pi) * T(on_orbit.tune)
+    for k in 1:nturns
+        advance!(at, rotations, sums, on_device, gl.elem_types, gl.fparams, gl.iparams,
+                 gl.n_elems, sc, _across(n0), expected, weights[k], k == 1; ndrange=n)
+        KernelAbstractions.synchronize(backend)
+    end
+    raw = Array(sums)
+    tune = [mod(-raw[i, 4] / (one(T) - weights[1]) / T(2pi), one(T)) for i in 1:n]
+    plim = [norm(SVector{3,T}(raw[i, 1], raw[i, 2], raw[i, 3])) for i in 1:n]
+    return (; n=field, tune=tune, plim=plim, error=change, nturns=Int(nturns))
+end
 
 # ============================================================
 # param_sweep_linepass!  (Use case 3)

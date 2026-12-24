@@ -39,6 +39,17 @@ function sweep_kernel(coords::DevMat{Float32}, etypes::DevVec{Int32},
     return
 end
 
+function spin_kernel(coords::DevMat{Float32}, spins::DevMat{Float32}, etypes::DevVec{Int32},
+                     fparams::DevMat{Float32}, iparams::DevMat{Int32}, n_elems::Int32,
+                     sc::TrackPad.SpinContext)
+    q = TrackPad._identity_rotation(sc.beti)
+    r, q = TrackPad._gpu_spin_turn(TrackPad._load(coords, 1, Val(6)), q, etypes, fparams,
+                                   iparams, n_elems, sc)
+    TrackPad._store!(coords, 1, r)
+    TrackPad._store!(spins, 1, TrackPad._rotate_vector(q, TrackPad._load(spins, 1, Val(3))))
+    return
+end
+
 # "" when `f(::types...)` compiles to valid Metal IR, else what is wrong.
 function metal_errors(f, types)
     source = GPUCompiler.methodinstance(typeof(f), Base.to_tuple_type(types),
@@ -67,6 +78,9 @@ end
     @test metal_errors(sweep_kernel,
         (DevMat{Float32}, DevVec{Int32}, DevMat{Float32}, DevMat{Int32}, DevMat{Int32},
          DevVec{Int32}, DevMat{Float32}, Int32, Float32)) == ""
+    @test metal_errors(spin_kernel,
+        (DevMat{Float32}, DevMat{Float32}, DevVec{Int32}, DevMat{Float32}, DevMat{Int32}, Int32,
+         TrackPad.SpinContext{Float32,Nothing,Nothing})) == ""
 end
 
 if Metal.functional()
@@ -85,6 +99,13 @@ if Metal.functional()
             device = MtlArray(coords0)
             track!(device, gpu_adapt(lat, beam, MetalBackend()))
             @test isapprox(Array(device), expected; rtol=2e-5, atol=2e-6)
+
+            spins0 = repeat(T[0.6 0.8 0.0], size(coords0, 1))
+            _, spins = track_spin!(copy(coords0), copy(spins0), GPULattice(lat, beam; dtype=T))
+            device, spins_device = track_spin!(MtlArray(coords0), MtlArray(spins0),
+                                               gpu_adapt(lat, beam, MetalBackend()))
+            @test isapprox(Array(device), expected; rtol=2e-5, atol=2e-6)
+            @test isapprox(Array(spins_device), spins; atol=1e-4)
         end
     end
 else
