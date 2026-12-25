@@ -8,13 +8,17 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Added
 
+- **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
+  with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
+  accelerating field almost cancel; what is left focuses with the square of the voltage,
+  `f = 4L (P0c/qV)²` on crest for `β0 = 1`. Off by default, and an error for `L = 0`. A linac
+  from 100 MeV with 10 MV per metre now agrees with Bmad's `lcavity` to 3e-7 instead of 6e-5.
 - **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
   `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
   now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field
   across the aperture, and stays symplectic. 100 kV at 500 MHz have a focal length of
   2.4 m at 350 keV; for GeV electrons nothing changes. Hadron rings with strong RF at
-  low energy see a small tune shift. The focusing of second order in the voltage is
-  still left out; see the conventions page.
+  low energy see a small tune shift.
 
 ### Fixed
 

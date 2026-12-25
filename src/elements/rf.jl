@@ -5,6 +5,10 @@ An RF cavity. `energy` is the reference total energy in eV (pass `beam.energy`) 
 reference-particle charge in units of the elementary charge. Direct
 construction defaults to `+1` for backward constructor compatibility; PALS
 and MAD-X readers set it from the reference beam.
+
+`fringe_entrance=1` and `fringe_exit=1` switch on the focusing at the two ends of the
+accelerating field, which needs a length `L`. The two kicks almost cancel; what is left focuses
+with the square of the voltage. They are off by default. See [RF Edge Focusing](@ref rf_edges).
 """
 struct RFCavity{T, N} <: AbstractCavity
     name::N
@@ -16,15 +20,26 @@ struct RFCavity{T, N} <: AbstractCavity
     philag::T
     energy::T
     charge::T
+    fringe_entrance::Int
+    fringe_exit::Int
+end
+
+# The field at an edge is the mean gradient, voltage over length.
+function _check_rf_edges(L, entrance::Int, exit::Int)
+    (iszero(entrance) && iszero(exit)) || L > zero(L) || throw(ArgumentError(
+        "the edge focusing of a cavity (fringe_entrance, fringe_exit) needs a positive length"))
+    return nothing
 end
 
 function RFCavity(L, volt, freq, lag = 0.0;
                   name::Union{Symbol, String} = :RFCA, h = 1.0, philag = 0.0,
-                  energy = 0.0, charge = 1.0)
+                  energy = 0.0, charge = 1.0,
+                  fringe_entrance::Int = 0, fringe_exit::Int = 0)
+    _check_rf_edges(L, fringe_entrance, fringe_exit)
     T = _promote_element_type(L, volt, freq, lag, h, philag, energy, charge)
     RFCavity{T, Symbol}(
         Symbol(name), T(L), T(volt), T(freq), T(h), T(lag), T(philag),
-        T(energy), T(charge),
+        T(energy), T(charge), fringe_entrance, fringe_exit,
     )
 end
 
@@ -33,6 +48,7 @@ function Adapt.adapt_structure(to, x::RFCavity)
         adapt(to, x.L), adapt(to, x.volt), adapt(to, x.freq), adapt(to, x.lag);
         name=x.name, h=adapt(to, x.h), philag=adapt(to, x.philag),
         energy=adapt(to, x.energy), charge=adapt(to, x.charge),
+        fringe_entrance=x.fringe_entrance, fringe_exit=x.fringe_exit,
     )
 end
 
@@ -83,7 +99,8 @@ end
 Longitudinal accelerating cavity. `energy` is the reference total energy in eV (pass `beam.energy`)
 and `charge` is the signed reference charge in elementary-charge units. The kick acts in the
 middle of the length `L`, between two drifts, as in `RFCavity`. The energy a reference
-particle gains, `charge * volt * sin(phis)`, is taken out of `δE`.
+particle gains, `charge * volt * sin(phis)`, is taken out of `δE`. `fringe_entrance=1` and
+`fringe_exit=1` switch on the focusing at the two ends of the field, as in `RFCavity`.
 """
 struct AccelCavity{T, N} <: AbstractCavity
     name::N
@@ -95,16 +112,20 @@ struct AccelCavity{T, N} <: AbstractCavity
     phis::T
     energy::T
     charge::T
+    fringe_entrance::Int
+    fringe_exit::Int
 end
 
 function AccelCavity(L;
                      name::Union{Symbol, String} = :ACCELCAVITY,
                      volt = 0.0, freq = 0.0, h = 1.0, phis = 0.0,
-                     energy = 1.0e9, charge = 1.0)
+                     energy = 1.0e9, charge = 1.0,
+                     fringe_entrance::Int = 0, fringe_exit::Int = 0)
+    _check_rf_edges(L, fringe_entrance, fringe_exit)
     T = _promote_element_type(L, volt, freq, h, phis, energy, charge)
     AccelCavity{T, Symbol}(
         Symbol(name), T(L), T(volt), T(freq), T(2pi) * T(freq) / T(C_LIGHT),
-        T(h), T(phis), T(energy), T(charge),
+        T(h), T(phis), T(energy), T(charge), fringe_entrance, fringe_exit,
     )
 end
 
@@ -114,6 +135,7 @@ function Adapt.adapt_structure(to, x::AccelCavity)
         name = x.name, volt = adapt(to, x.volt), freq = adapt(to, x.freq),
         h = adapt(to, x.h), phis = adapt(to, x.phis),
         energy = adapt(to, x.energy), charge = adapt(to, x.charge),
+        fringe_entrance = x.fringe_entrance, fringe_exit = x.fringe_exit,
     )
 end
 
