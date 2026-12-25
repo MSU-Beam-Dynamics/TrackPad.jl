@@ -143,6 +143,12 @@ unreachable, so `r` itself is returned to keep the inferred type stable.
 @inline _safe_sqrt_pz(val::Real) = val > zero(val) ? sqrt(val) : zero(val)
 @inline _safe_sqrt_pz(val) = sqrt(val)
 
+# `sin` and `cos` of an infinite angle are an error. A particle that has stopped is lost instead.
+@inline _finite_angle(w::Real) = isfinite(w) ? w : oftype(w, NaN)
+@inline _finite_angle(w) = w
+@inline _finite_sincos(w::Real) = sincos(_finite_angle(w))
+@inline _finite_sincos(w) = (sin(w), cos(w))              # Taylor series have no `sincos`
+
 """Return `P/P0` for the stored energy deviation `delta_E`."""
 @inline function _momentum_norm(delta_e, beti)
     return _safe_sqrt_pz(one(beti) + 2 * delta_e * beti + delta_e^2)
@@ -1154,31 +1160,68 @@ end
 # =============================================================================
 
 """
-    _rf_gap_kick(x, y, phase, v, k, beti) -> (Δpx, Δpy, ΔδE)
+    _rf_gap_kick(x, y, delta, phase, v, k, edges, beti) -> (Δpx, Δpy, Δz, ΔδE)
 
 Kick of an RF gap of normalized voltage `v = qV/(P0 c)` and wave number `k = 2πf/c`
 at the phase `phase(z)`, `dphase/dz = -k`, from the one Hamiltonian
 
-    H = (v/k) cos(phase) I0(κr),    κ = k/(β0 γ0),
+    H = (v/k) cos(phase) I0(κr),
     ΔδE = -∂H/∂z = -v sin(phase) I0(κr),
-    Δpx = -∂H/∂x = -(v k/(2 β0²γ0²)) x cos(phase) (2 I1(κr)/κr).
+    Δpx = -∂H/∂x = -(v κ²/(2k)) x cos(phase) (2 I1(κr)/κr),    Δz = ∂H/∂δE.
 
-The component of the field that stays in step with a particle of speed `β0 c` varies
-as `I0(κr)` across the aperture. That is Maxwell's equations, and it is what makes a
-cavity focus: the energy kick alone is the limit `γ0 → ∞`. The transverse
-kick is of first order in `v`. The focusing of order `v²`, which acts on crest too,
-depends on the field profile along the gap and is not included.
+The component of the field that stays in step with a particle of speed `βc` varies as `I0(κr)`,
+`κ = k/(βγ)`, across the aperture. That is Maxwell's equations, and it is what makes a cavity
+focus: the energy kick alone is the limit `γ → ∞`. `β(δE)` is the speed of the particle, not
+that of the beam. With `edges=true` the ends of the field are kicks of their own
+(`_rf_edge_kick`), and `κ² = k² (1/(ββ0) - 1)` is what the wave of speed `β0 c` does between
+them; both are the same for a particle that keeps up with the wave.
 
-`I0` is summed to order `(κr)^8` and `I1` is the exact derivative of that sum, so the
-kick is symplectic to roundoff for any `κr`; the sum is accurate to 1e-4 at `κr = 2`.
+`H` depends on `z` and `δE` together. It is applied at the mean of their values before and after
+the kick (implicit midpoint rule, three Newton steps), which is symplectic and of second order
+in `v`. `I0` is summed to order `(κr)^8` and `I1` is the exact derivative of that sum, so this
+holds for any `κr`; the sum is accurate to 1e-4 at `κr = 2`. The focusing at the edges, which
+acts on crest too, is of order `v²` and not included.
 """
-@inline function _rf_gap_kick(x, y, phase, v::T, k::T, beti::T) where {T<:Real}
+@inline function _rf_gap_kick(x, y, delta, phase, v::T, k::T, edges::Bool, beti::T) where {T<:Real}
     inv_bg2 = (beti - one(T)) * (beti + one(T))          # 1/(β0γ0)²
-    u = k * k * inv_bg2 * (x * x + y * y) / 4            # (κr/2)²
+    a = inv_bg2 * (x * x + y * y) / 4                    # (κr/2)² = k² a h(δE)
+    dz, dd = zero(a * phase), zero(a * delta)
+    for _ in 1:3
+        s, c = _finite_sincos(phase - k * dz / 2)
+        h, h1, h2 = _rf_speed(delta + dd / 2, edges, beti)
+        i0, di0, ddi0 = _rf_radial(k * k * a * h, T)
+        fd = dd + v * s * i0                             # both vanish at the solution
+        fz = dz - v * k * c * di0 * a * h1
+        diag = v * s * k * k * a * h1 * di0 / 2
+        upper = -v * k * c * i0 / 2
+        lower = -v * k * c * a * (di0 * h2 + ddi0 * k * k * a * h1 * h1) / 2
+        det = (one(T) + diag) * (one(T) - diag) - upper * lower
+        dd, dz = dd - ((one(T) - diag) * fd - upper * fz) / det,
+                 dz - ((one(T) + diag) * fz - lower * fd) / det
+    end
+    h, _, _ = _rf_speed(delta + dd / 2, edges, beti)
+    _, di0, _ = _rf_radial(k * k * a * h, T)
+    focus = -(v * k * inv_bg2 / 2) * cos(_finite_angle(phase - k * dz / 2)) * h * di0
+    return focus * x, focus * y, dz, dd
+end
+
+# I0(κr) and its first two derivatives with respect to u = (κr/2)².
+@inline function _rf_radial(u, ::Type{T}) where T
     i0 = one(T) + u * (one(T) + u / 4 * (one(T) + u / 9 * (one(T) + u / 16)))
-    di0 = one(T) + u / 2 * (one(T) + u / 6 * (one(T) + u / 12))      # dI0/du
-    focus = -(v * k * inv_bg2 / 2) * cos(phase) * di0
-    return focus * x, focus * y, -v * sin(phase) * i0
+    di0 = one(T) + u / 2 * (one(T) + u / 6 * (one(T) + u / 12))
+    return i0, di0, one(T) / 2 + u / 6 * (one(T) + u / 8)
+end
+
+# (κ/κ0)² for the speed of a particle with the energy deviation `d`, and its first two
+# derivatives: 1/(βγ)² or, between edges, 1/(ββ0) - 1, over 1/(β0γ0)².
+@inline function _rf_speed(d, edges::Bool, beti::T) where {T<:Real}
+    e = beti + d                                         # E/(P0 c)
+    p2 = one(T) + 2 * beti * d + d * d
+    if edges
+        p = _safe_sqrt_pz(p2)
+        return (e * e + one(T)) / (p * (beti * e + p)), -beti / (p2 * p), 3 * beti * e / (p2 * p2 * p)
+    end
+    return one(T) / p2, -2 * e / (p2 * p2), (8 * e * e / p2 - 2) / (p2 * p2)
 end
 
 """
@@ -1195,13 +1238,15 @@ with the velocity `β(δE)` of the particle. `H` depends on `z` and `δE` togeth
 from the generating function `z δE' + H(x, y, z, δE')`, solved for the new `δE'` with three
 Newton steps.
 
-The two edges cancel to first order in the voltage. What is left is the change of `x` and of `β`
-between them, `-(v sin(phase))² x/L [1/(4β0²) + 1/(2β0²γ0²)]`.
+The kicks of the two edges cancel to first order in the voltage, but `x` moves by
+`v sin(phase) x/(2β0)` between them. That and the change of `β` leave the focusing
+`-(v sin(phase))² x/L [1/(4β0²) + 1/(2β0²γ0²)]`.
 """
 @inline function _rf_edge_kick(x, y, delta, phase, v::T, k::T, L::T, sign::T, beti::T) where {T<:Real}
-    g = -sign * (v / L) * sin(phase)
+    s, c = _finite_sincos(phase)
+    g = -sign * (v / L) * s
     r2 = (x * x + y * y) / 4
-    dg = sign * (v / L) * k * cos(phase) * r2        # r² dg/dz / 4, with dphase/dz = -k
+    dg = sign * (v / L) * k * c * r2        # r² dg/dz / 4, with dphase/dz = -k
     d = delta
     for _ in 1:3
         betai, slope = _inverse_beta(d, beti)
@@ -1214,7 +1259,7 @@ end
 # 1/β of a particle with the energy deviation `d`, and its derivative.
 @inline function _inverse_beta(d, beti::T) where {T<:Real}
     p2 = one(T) + 2 * beti * d + d * d
-    p = sqrt(p2)
+    p = _safe_sqrt_pz(p2)
     return (beti + d) / p, (one(T) - beti * beti) / (p2 * p)
 end
 
@@ -1229,7 +1274,7 @@ end
 Track particle through an RF Cavity using drift-kick-drift.
 The kick is normalized by the reference `P0*c` reconstructed from
 `elem.energy` (total energy) and `beti`. It includes the transverse RF focusing of
-first order in the voltage, which falls as `1/(β0γ0)³`; see `_rf_gap_kick`. The focusing at
+first order in the voltage, which falls as `1/(βγ)³`; see `_rf_gap_kick`. The focusing at
 the ends of the field (`_rf_edge_kick`) is added where `fringe_entrance` and `fringe_exit` ask
 for it.
 """
@@ -1239,6 +1284,8 @@ function pass!(elem::RFCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
     iszero(elem.fringe_exit) || (r = _cavity_edge(elem, r, -one(T), beti))
     return r
 end
+
+@inline _rf_edges(elem) = !(iszero(elem.fringe_entrance) && iszero(elem.fringe_exit))
 
 @inline _rf_phase(elem::RFCavity{T}, z) where T =
     -T(2pi) * elem.freq * ((z + elem.lag) / T(C_LIGHT)) - elem.philag
@@ -1256,8 +1303,9 @@ end
     if elem.energy > zero(T)
         kick = elem.charge * elem.volt / _reference_p0c(elem.energy, beti)
         phase = _rf_phase(elem, r[5])
-        dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], phase, kick, _rf_k(elem), beti)
-        r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta)
+        dpx, dpy, dz, dd = _rf_gap_kick(r[1], r[3], r[6], phase, kick, _rf_k(elem),
+                                        _rf_edges(elem), beti)
+        r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5] + dz, r[6] + dd)
     end
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
@@ -2567,8 +2615,9 @@ end
     # The energy the reference particle gains is taken out; its phase here has the
     # opposite sign of `RFCavity`'s kick. Transverse focusing as in `RFCavity`.
     kick = elem.charge * elem.volt / p0c
-    dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], -elem.k * r[5] + elem.phis, -kick, elem.k, beti)
-    r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta - kick * sin(elem.phis))
+    dpx, dpy, dz, dd = _rf_gap_kick(r[1], r[3], r[6], -elem.k * r[5] + elem.phis, -kick, elem.k,
+                                    _rf_edges(elem), beti)
+    r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5] + dz, r[6] + dd - kick * sin(elem.phis))
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
     end

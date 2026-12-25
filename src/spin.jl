@@ -25,11 +25,6 @@ export SpinResult, radiative_polarization, SpinPolarization
 # decides from the constant term of a series coordinate.
 @inline _small_rotation(w2::Real) = 100 * w2 < 1
 
-# A particle that no longer moves forward has no finite rotation. It is lost; its spin becomes
-# NaN here instead of an error in `cos`.
-@inline _finite_angle(w::Real) = isfinite(w) ? w : oftype(w, NaN)
-@inline _finite_angle(w) = w
-
 function _rotation_quaternion(wx, wy, wz)
     w2 = wx * wx + wy * wy + wz * wz
     if _small_rotation(w2)
@@ -37,7 +32,7 @@ function _rotation_quaternion(wx, wy, wz)
         c = 1 - u / 2 * (1 - u / 12 * (1 - u / 30 * (1 - u / 56)))
         s = (1 - u / 6 * (1 - u / 20 * (1 - u / 42 * (1 - u / 72)))) / 2
     else
-        w = _finite_angle(sqrt(w2))
+        w = _finite_angle(sqrt(w2))        # NaN for a particle that no longer moves forward
         c = cos(w / 2)
         s = sin(w / 2) / w
     end
@@ -677,21 +672,21 @@ end
 
 # ── RF ──
 """
-    _spin_gap(q, r0, r1, gain, across, sc)
+    _spin_gap(q, px, py, dpx, dpy, δE, gain, (across, along), sc)
 
-Spin rotation of a thin RF kick from `r0` to `r1`. The accelerating field along `s`, which
-adds the energy `gain = ΔE/(P0 c)`, turns the spin of a particle of transverse momentum `p⊥`
-by
+Spin rotation of a thin RF kick `(dpx, dpy)`; `px`, `py` and `δE` are the means before and after
+it. The accelerating field along `s`, which adds the energy `gain = ΔE/(P0 c)`, turns the spin of
+a particle of transverse momentum `p⊥` by
 
     ∫ (a + 1/(γ+1)) p⊥/p dγ = p⊥/(mc) [a Δη + Δtanh(η/2)],    γ = cosh η,
 
-towards the axis, as it does the momentum; the integral allows for a large gain. `across`
-times the deflection is added for the transverse fields.
+towards the axis, as it does the momentum; the integral allows for a large gain. The transverse
+fields add `across` times the deflection `Δp⊥/p`, and a rotation about `s` by
+`-along (Δp⊥ × p⊥)_s/(mc)²` if the deflection is not in the plane of the slope.
 """
-@inline function _spin_gap(q, r0::SVector{6}, r1::SVector{6}, gain, across,
-                           sc::SpinContext{T}) where T
-    γ0 = _spin_gamma((r0[6] + r1[6] - gain) / 2, sc)
-    γ1 = _spin_gamma((r0[6] + r1[6] + gain) / 2, sc)
+@inline function _spin_gap(q, px, py, dpx, dpy, δE, gain, (across, along), sc::SpinContext{T}) where T
+    γ0 = _spin_gamma(δE - gain / 2, sc)
+    γ1 = _spin_gamma(δE + gain / 2, sc)
     p0 = _safe_sqrt_pz(γ0 * γ0 - one(T))              # P/(mc)
     p1 = _safe_sqrt_pz(γ1 * γ1 - one(T))
     # The differences are taken without subtracting two large numbers.
@@ -700,8 +695,8 @@ times the deflection is added for the transverse fields.
     w = du / (one(T) - u0 * u1)                       # tanh(Δη/2)
     f = sc.betagamma * (sc.anomaly * log((one(T) + w) / (one(T) - w)) + du)
     g = across * 2 * sc.betagamma / (p0 + p1)
-    return _rotate(q, (f * (r0[4] + r1[4]) / 2 - g * (r1[4] - r0[4]),
-                       -f * (r0[2] + r1[2]) / 2 + g * (r1[2] - r0[2]), zero(T) * r0[1]))
+    return _rotate(q, (f * py - g * dpy, g * dpx - f * px,
+                       -along * (sc.betagamma * dpx * sc.betagamma * py - sc.betagamma * dpy * sc.betagamma * px)))
 end
 
 # Energy of the reference particle that `AccelCavity` takes out of δE.
@@ -710,29 +705,38 @@ end
     elem.charge * elem.volt / _reference_p0c(elem.energy, sc.beti) * sin(elem.phis)
 
 # The drifts of the element change no momentum, so its ends tell what the kick did.
-@inline function _spin_cavity(body::B, elem, r, q, across::F, sc::SpinContext) where {B,F}
+@inline function _spin_cavity(body::B, elem, r, q, transverse::F, sc::SpinContext) where {B,F}
     r1 = body(elem, r, sc.beti)
     gain = r1[6] - r[6] + _reference_gain(elem, sc)
-    return r1, _spin_gap(q, r, r1, gain, across(_spin_gamma((r[6] + r1[6]) / 2, sc)), sc)
+    δE = (r[6] + r1[6]) / 2
+    return r1, _spin_gap(q, (r[2] + r1[2]) / 2, (r[4] + r1[4]) / 2, r1[2] - r[2], r1[4] - r[4],
+                         δE, gain, transverse(_spin_gamma(δE, sc)), sc)
 end
 
-# In the wave that travels with the reference particle, cBφ = β0 Er. For that particle the two
-# forces cancel to 1/γ0², the anomalous part of the precession cancels altogether, and the
-# Thomas term leaves -(γ0 - 1) times the deflection. A particle of another energy has the
-# deflection of the element, which is that of the reference particle, but turns its spin by
-#     -(β0γ0)² [1/(γ+1) + (1 - β/β0)(aγ + γ/(γ+1))]    times it.
-@inline function _spin_wave(γ, sc::SpinContext{T}) where T
+# In a wave that travels with the particle, cBφ = β Er: the two forces cancel to 1/γ², the
+# anomalous part of the precession cancels altogether, and the Thomas term leaves -(γ - 1)
+# times the deflection. That holds for the whole field of a cavity at any energy. Between edges
+# with kicks of their own the wave has the speed β0 of the reference particle, and the spin turns by
+#     -[1/(γ+1) + (1 - β/β0)(aγ + γ/(γ+1))] / [1/(ββ0) - 1]
+# times the deflection. Both parts are multiplied by γ² here. Returned with the rotation about `s`;
+# see `_spin_gap`.
+@inline function _spin_wave(γ, edges::Bool, sc::SpinContext{T}) where T
+    thomas = one(T) / (γ + one(T))
+    edges || return one(T) - γ, sc.anomaly + γ * thomas
     γ0, β0 = sc.beti * sc.betagamma, one(T) / sc.beti
     β = _safe_sqrt_pz(γ * γ - one(T)) / γ
-    slower = (γ0 - γ) * (γ0 + γ) / (γ * γ * γ0 * γ0 * β0 * (β0 + β))      # 1 - β/β0
-    thomas = one(T) / (γ + one(T))
-    return -sc.betagamma^2 * (thomas + slower * (sc.anomaly + thomas) * γ)
+    ratio = (γ / γ0)^2
+    turn = γ * (γ * thomas + (one(T) - ratio) / (β0 * (β0 + β)) * (sc.anomaly + thomas))
+    bend = (one(T) + ratio - one(T) / (γ0 * γ0)) / (β * β0 * (one(T) + β * β0))
+    twist = sc.anomaly * (sc.beti - β * γ * thomas) + sc.beti * thomas
+    return -turn / bend, γ * twist / (β * bend)
 end
 
 function _spin_pass(elem::Union{RFCavity,AccelCavity}, r::SVector{6}, q::SVector,
                     sc::SpinContext{T}) where T
     iszero(elem.fringe_entrance) || ((r, q) = _spin_cavity_edge(elem, r, q, one(T), sc))
-    r, q = _spin_cavity(_cavity_body, elem, r, q, γ -> _spin_wave(γ, sc), sc)
+    edges = _rf_edges(elem)
+    r, q = _spin_cavity(_cavity_body, elem, r, q, γ -> _spin_wave(γ, edges, sc), sc)
     iszero(elem.fringe_exit) || ((r, q) = _spin_cavity_edge(elem, r, q, -one(T), sc))
     return r, q
 end
@@ -749,16 +753,16 @@ end
     _spin_strong_beam(q, px, py, dpx, dpy, δE, zero(T), sc)
 
 # The kick alone, for the packed kernels.
-@inline function _spin_cavity_kick(q, px, py, δE, dpx, dpy, gain, sc::SpinContext{T}) where T
-    none = zero(T)
-    return _spin_gap(q, SVector(none, px, none, py, none, δE),
-                     SVector(none, px + dpx, none, py + dpy, none, δE + gain), gain,
-                     _spin_wave(_spin_gamma(δE + gain / 2, sc), sc), sc)
+@inline function _spin_cavity_kick(q, px, py, δE, dpx, dpy, gain, edges::Bool,
+                                   sc::SpinContext{T}) where T
+    middle = δE + gain / 2
+    return _spin_gap(q, px + dpx / 2, py + dpy / 2, dpx, dpy, middle, gain,
+                     _spin_wave(_spin_gamma(middle, sc), edges, sc), sc)
 end
 
 # Deflection by the magnetic field on the axis of a TM110 mode.
 _spin_pass(elem::CrabCavity, r::SVector{6}, q::SVector, sc::SpinContext) =
-    _spin_cavity(pass!, elem, r, q, γ -> 1 + sc.anomaly * γ, sc)
+    _spin_cavity(pass!, elem, r, q, γ -> (1 + sc.anomaly * γ, sc.anomaly / (1 + γ)), sc)
 
 # ── Wiggler ──
 function _spin_wiggler_rotation(elem::Wiggler{T}, r, q, Zw::T, ds::T, Aw::T, Po::T,

@@ -12,7 +12,7 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   by the Thomas-BMT equation, along the orbit of `track`; `closed_orbit_spin` gives the
   periodic direction `n0(s)` and the spin tune of a ring, and `invariant_spin_field` the field
   `n(z)` at any phase-space point with the amplitude-dependent spin tune. Beam-beam lenses
-  turn the spin too. Compared with Bmad, Xsuite and direct integration; see the new page on
+  turn the spin too. Checked against direct integration of that equation; see the new page on
   spin. `Beam` has a new last field and keyword `anomaly`, `(g-2)/2`, set from the mass for
   common particles.
 - **Radiative polarization.** `radiative_polarization` gives the equilibrium polarization of an
@@ -23,13 +23,14 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
   with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
   accelerating field almost cancel; what is left focuses with the square of the voltage,
-  `f = 4L (P0c/qV)²` on crest for `β0 = 1`. Off by default, and an error for `L = 0`. A linac
-  from 100 MeV with 10 MV per metre now agrees with Bmad's `lcavity` to 3e-7 instead of 6e-5.
+  `f = 4L (P0c/qV)²` on crest for `β0 = 1`. Off by default, and an error for `L = 0`. The orbit
+  in a linac from 100 MeV with 10 MV per metre now agrees with the integrated Lorentz force to
+  2e-4 of its amplitude instead of 1e-1.
   The edges turn the spin too.
 - **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
-  `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
-  now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field
-  across the aperture, and stays symplectic. 100 kV at 500 MHz have a focal length of
+  `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(βγ)³λ]`, with the speed of
+  each particle. The kick now derives from one Hamiltonian with the `I0(kr/βγ)` dependence of
+  the field across the aperture, and stays symplectic. 100 kV at 500 MHz have a focal length of
   2.4 m at 350 keV; for GeV electrons nothing changes. Hadron rings with strong RF at
   low energy see a small tune shift.
 
