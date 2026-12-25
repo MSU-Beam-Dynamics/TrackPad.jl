@@ -288,6 +288,30 @@ end
     rm(path; force=true)
 end
 
+@testset "PALS keeps the whole phase of a cavity" begin
+    freq = 2.856e9
+    for beam in (Beam(1.0e8), Beam(1.0e9; mass=M_PROTON, charge=1.0)),
+        (lag, philag) in ((0.0, π / 2), (0.0, 0.7), (0.01, 0.7), (0.01, -4.0), (0.02, 0.0))
+
+        cavity = RFCavity(1.0, 1.0e7, freq, lag; philag=philag, energy=beam.energy, charge=beam.charge)
+        restored = mktempdir() do dir
+            path = joinpath(dir, "cavity.yaml")
+            write_pals(path, Lattice([cavity]); beam=beam)
+            first(read_pals(path))
+        end
+        for z in (0.0, 0.013), x in (0.0, 1.0e-3)
+            r = SVector(x, 0.0, 0.0, 0.0, z, 0.0)
+            @test linepass(restored, r, beam) ≈ linepass(Lattice([cavity]), r, beam) atol = 1e-12
+        end
+    end
+    still(philag) = Lattice([RFCavity(0.1, 1.0e6, 0.0; philag=philag, energy=1.0e9)])
+    mktempdir() do dir
+        @test_throws ArgumentError write_pals(joinpath(dir, "a.yaml"), still(0.7); beam=Beam(1.0e9))
+        write_pals(joinpath(dir, "b.yaml"), still(0.0); beam=Beam(1.0e9))
+        @test isfile(joinpath(dir, "b.yaml"))
+    end
+end
+
 @testset "MAD-X RF phase uses reference charge" begin
     path = write_fixture("""
     beam, particle=electron, energy=9.0;
