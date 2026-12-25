@@ -279,7 +279,7 @@ TrackPad at low energy is physics that other elements leave out:
 
 | element | left out | size | negligible (below about 1 %) for |
 |---|---|---|---|
-| `RFCavity`, `AccelCavity` | RF edge focusing, of second order in ``V``, unless switched on | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` | see below |
+| `RFCavity`, `AccelCavity` | RF edge focusing, unless switched on | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` and ``\Delta x/x\simeq-\Delta E/2\beta_0P_0c`` | see below |
 | `RFCavity`, `AccelCavity` | transit-time factor, and its change with speed | ``\sin(\omega g/2\beta c)/(\omega g/2\beta c)`` over a gap ``g`` | `volt` must be the effective voltage; its change is negligible when ``\Delta\beta/\beta`` across the bunch and the cavity is |
 | `StrongThinGaussianBeam`, `StrongGaussianBeam` | finite speed of the beams | kick too small by ``(1+\beta_w\beta_s)/[\beta_w(\beta_w+\beta_s)]``, about ``1+1/2\gamma^2`` for equal beams | ``\gamma>8`` |
 | `LongitudinalRFMap` | second order in ``\delta_E`` | — | small ``\delta_E`` |
@@ -648,8 +648,9 @@ H=\pm\frac{g(z)\,(x^2+y^2)}{4\beta},\qquad
 
 where ``g`` is the field in units of ``P_0c`` and ``\beta`` the velocity of the particle. The
 kick also changes ``\delta_E`` and ``z``, and is symplectic. An accelerating field focuses at
-the entrance and defocuses at the exit. The particle is closer to the axis and faster at the
-exit, and both leave a net focusing,
+the entrance and defocuses at the exit. The two kicks cancel to first order in the voltage, but
+between them the particle moves towards the axis by ``\Delta x\simeq-(\Delta E/2\beta_0P_0c)\,x``.
+It is closer to the axis and faster at the exit, and both leave a net focusing of second order,
 
 ```math
 \frac{\Delta p_x}{x}\simeq-\frac{(v\sin\phi)^2}{L}

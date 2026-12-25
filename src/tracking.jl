@@ -1228,8 +1228,9 @@ with the velocity `β(δE)` of the particle. `H` depends on `z` and `δE` togeth
 from the generating function `z δE' + H(x, y, z, δE')`, solved for the new `δE'` with three
 Newton steps.
 
-The two edges cancel to first order in the voltage. What is left is the change of `x` and of `β`
-between them, `-(v sin(phase))² x/L [1/(4β0²) + 1/(2β0²γ0²)]`.
+The kicks of the two edges cancel to first order in the voltage, but `x` moves by
+`v sin(phase) x/(2β0)` between them. That and the change of `β` leave the focusing
+`-(v sin(phase))² x/L [1/(4β0²) + 1/(2β0²γ0²)]`.
 """
 @inline function _rf_edge_kick(x, y, delta, phase, v::T, k::T, L::T, sign::T, beti::T) where {T<:Real}
     s, c = _finite_sincos(phase)
