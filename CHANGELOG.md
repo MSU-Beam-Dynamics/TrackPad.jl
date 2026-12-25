@@ -27,6 +27,9 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   entrance and kicked in the middle. The phase is now that of the middle, as in `RFCavity`
   and `AccelCavity`. For 5 MV at 400 MHz and 0.4 m the error of the symplectic condition was
   4e-6 for 3 GeV electrons and 0.25 for 62 MeV protons. `L = 0` is unchanged.
+- **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
+  with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
+  such a cavity have to be written again. `philag` without a frequency is an error.
 - **`read_madx` ignored attributes without a warning.** Now read: `K1`, `K2`, `E1`, `E2` of an
   `RBEND`, `K2` of an `SBEND`, and `TILT` of magnets and kickers. `-line` reverses a line,
   parenthesized groups and `-n*name` are understood, classes may be derived from classes, and a

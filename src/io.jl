@@ -1638,7 +1638,10 @@ function _pals_element_definition(elem::SBend)
 end
 
 function _pals_element_definition(elem::RFCavity)
-    phase = elem.freq > 0 ? elem.lag * elem.freq / _C_IO : 0.0
+    # PALS has one phase, in turns. The reader turns it into `lag`.
+    elem.freq > 0 || iszero(elem.philag) || throw(ArgumentError(
+        "write_pals: the phase `philag` of cavity '$(elem.name)' cannot be written without a frequency"))
+    phase = elem.freq > 0 ? elem.lag * elem.freq / _C_IO + elem.philag / 2π : 0.0
     iszero(elem.fringe_entrance) && iszero(elem.fringe_exit) || @warn(
         "write_pals: the edge focusing of cavity '$(elem.name)' is not written")
     return Dict{String,Any}(

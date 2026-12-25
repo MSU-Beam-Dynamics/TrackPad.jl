@@ -109,6 +109,9 @@ Writing supports the documented element subset and rejects unsupported TrackPad
 elements. It is not a lossless serializer for every integration, aperture,
 alignment, radiation, or advanced-element field.
 
+PALS has one phase for a cavity. `RFCavity` has two, `lag` and `philag`; the writer adds them up
+and the reader returns the sum as `lag`, which is the same cavity.
+
 ## MAD-X
 
 ### Reading MAD-X
