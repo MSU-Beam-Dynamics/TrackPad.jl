@@ -174,6 +174,18 @@ end
             @test r[4] / 2e-4 ≈ focus rtol = 2e-3
             @test r[6] * p0c(beam) ≈ gain atol = 0.02
         end
+        # a particle of another energy than the beam is focused by its own speed
+        for energy in (350e3, 1e6), delta in (-0.1, 0.1, 0.5), phase in (-pi / 2, pi / 2)
+            beam = Beam(kinetic=energy, charge=1.0)
+            kinetic = beam.energy + delta * p0c(beam) - beam.mass
+            particle = Beam(kinetic=kinetic, charge=1.0)
+            transit = exp(-(k * rms / particle.beta)^2 / 2)
+            cavity = RFCavity(0.0, 1e3 * transit, freq; philag=pi / 2 - phase, energy=beam.energy)
+            _, focus = gap_reference(kinetic, 1e3, freq, phase; rms=rms)
+            r = pass!(cavity, SVector(1e-4, 0.0, 2e-4, 0.0, 0.0, delta), 1 / beam.beta)
+            @test r[2] / 1e-4 ≈ focus * p0c(particle) / p0c(beam) rtol = 2e-3
+            @test r[4] / 2e-4 ≈ focus * p0c(particle) / p0c(beam) rtol = 2e-3
+        end
         # bunching (a late particle gains more) defocuses
         beam = Beam(kinetic=350e3, charge=1.0)
         cavity = RFCavity(0.0, 1e3, freq; philag=Float64(pi), energy=beam.energy)
@@ -234,35 +246,56 @@ end
     end
 end
 
-# A particle at the offset `x0` through a wave `E0 cos(ω(s/β0c - t) - philag + π/2)` that fills
-# `0 < s < L` and ends in edges of width `w`; the field to second order in `x`.
-# Returns x and px at `L`, projected from outside the field.
-function structure_reference(beam, volt, L, freq, philag, x0; w=2e-3, n=20_000)
-    k = 2pi * freq / TrackPad.C_LIGHT
-    kz, q, mc2, p0 = k / beam.beta, beam.charge, beam.mass, p0c(beam)
-    edge(u) = (t = tanh(u); ((1 + t) / 2, (1 - t^2) / 2, -t * (1 - t^2)))
-    function rhs(u, s)
-        x, px, ct, energy = u
-        (a, a1, a2), (b, b1, b2) = edge(s / w), edge((s - L) / w)
-        h, h1, h2 = volt / L .* (a - b, (a1 - b1) / w, (a2 - b2) / w^2)
-        sn, cs = sincos(kz * s - k * ct + philag - pi / 2)
-        dds, ddt = h1 * cs - kz * h * sn, k * h * sn
-        Ez = h * cs - x^2 / 4 * (h2 * cs - 2kz * h1 * sn - (kz^2 - k^2) * h * cs)
-        Er, cB = -x / 2 * dds, x / 2 * ddt
-        ps = sqrt(energy^2 - mc2^2 - px^2)
-        return SVector(px / ps, q * (Er * energy / ps - cB), energy / ps, q * (Ez + Er * px / ps))
-    end
-    start = -10w
-    step = (L - 2start) / n
-    u = SVector(x0, 0.0, start / beam.beta, beam.energy)
+# Lorentz force on a particle that starts with the coordinates `r` at the entrance of a wave
+# `E0 cos(ω(s/β0c - t) - philag + π/2)`. The wave fills `0 < s < L` and ends in edges of width
+# `w`; the field is right to second order in the offset, which has to be small against `w`.
+# Returns the coordinates at `L`, extrapolated to sharp edges.
+function structure_reference(beam, volt, L, freq, philag, r::SVector{6})
+    a, b, c = (_smooth_structure(beam, volt, L, freq, philag, r, w) for w in (4e-3, 2e-3, 1e-3))
+    return (8c - 6b + a) / 3
+end
+
+function _smooth_structure(beam, volt, L, freq, philag, r, w)
+    k, p0, margin = 2pi * freq / TrackPad.C_LIGHT, p0c(beam), 10w
+    wave = (; field=volt / L, L, w, k, kz=k / beam.beta, phase=philag - pi / 2,
+            q=beam.charge, mc2=beam.mass)
+    longitudinal(energy, px, py) = sqrt(energy^2 - beam.mass^2 - px^2 - py^2)
+    start = beam.energy + r[6] * p0
+    ps = longitudinal(start, r[2] * p0, r[4] * p0)
+    u = SVector(r[1] - r[2] * p0 / ps * margin, r[2] * p0, r[3] - r[4] * p0 / ps * margin, r[4] * p0,
+                -r[5] - start / ps * margin, start)
+    n = ceil(Int, (L + 2margin) / (w / 40))
+    ds = (L + 2margin) / n
     for i in 0:n-1
-        s = start + i * step
-        k1 = rhs(u, s); k2 = rhs(u + step / 2 * k1, s + step / 2)
-        k3 = rhs(u + step / 2 * k2, s + step / 2); k4 = rhs(u + step * k3, s + step)
-        u += step / 6 * (k1 + 2k2 + 2k3 + k4)
+        s = -margin + i * ds
+        k1 = _wave_force(u, s, wave)
+        k2 = _wave_force(u + ds / 2 * k1, s + ds / 2, wave)
+        k3 = _wave_force(u + ds / 2 * k2, s + ds / 2, wave)
+        k4 = _wave_force(u + ds * k3, s + ds, wave)
+        u += ds / 6 * (k1 + 2k2 + 2k3 + k4)
     end
-    ps = sqrt(u[4]^2 - mc2^2 - u[2]^2)
-    return u[1] + u[2] / ps * start, u[2] / p0
+    ps = longitudinal(u[6], u[2], u[4])
+    return SVector(u[1] - u[2] / ps * margin, u[2] / p0, u[3] - u[4] / ps * margin, u[4] / p0,
+                   L / beam.beta - u[5] + u[6] / ps * margin, (u[6] - beam.energy) / p0)
+end
+
+# d/ds of (x, px, y, py, ct, energy), in eV and m
+function _wave_force(u::SVector{6}, s, wave)
+    x, px, y, py, ct, energy = u
+    (; w, k, kz, q) = wave
+    a, b = tanh(s / w), tanh((s - wave.L) / w)
+    h = wave.field * (a - b) / 2                               # envelope and its derivatives
+    h1 = wave.field * (b^2 - a^2) / 2w
+    h2 = wave.field * (b * (1 - b^2) - a * (1 - a^2)) / w^2
+    sn, cs = sincos(kz * s - k * ct + wave.phase)
+    dds, ddt = h1 * cs - kz * h * sn, k * h * sn               # ∂E/∂s, ∂E/∂(ct) on the axis
+    Es = h * cs - (x^2 + y^2) / 4 * (h2 * cs - 2kz * h1 * sn - (kz^2 - k^2) * h * cs)
+    momentum = SVector(px, py, sqrt(energy^2 - wave.mc2^2 - px^2 - py^2))
+    E = SVector(-x / 2 * dds, -y / 2 * dds, Es)
+    cB = SVector(-y / 2 * ddt, x / 2 * ddt, 0.0)
+    ps = momentum[3]
+    force = q * (E * energy + cross(momentum, cB)) / ps
+    return SVector(px / ps, force[1], py / ps, force[2], energy / ps, q * dot(E, momentum) / ps)
 end
 
 @testset "RF edge focusing" begin
@@ -271,6 +304,12 @@ end
     r = SVector(5e-3, 2e-3, -3e-3, 1e-3, 2e-3, 1e-3)
     @test_throws ArgumentError RFCavity(0.0, 1e6, 1e9; both...)
     @test_throws ArgumentError AccelCavity(0.0; volt=1e6, freq=1e9, fringe_exit=1)
+    # a particle that the field stops is lost, without an error
+    slow = Beam(kinetic=350e3)
+    for edge in (both, (fringe_entrance=0, fringe_exit=0)), philag in 0.0:0.5:6.0
+        cavity = RFCavity(0.2, 5e6, 1.3e9; philag=philag, energy=slow.energy, charge=-1.0, edge...)
+        @test pass!(cavity, r, 1 / slow.beta) isa SVector{6,Float64}
+    end
 
     @testset "symplectic, kernels, Taylor map" for (beam, v) in (
             (Beam(kinetic=350e3), 0.05), (Beam(1e8), 0.05),
@@ -320,48 +359,47 @@ end
     @testset "against a particle in the field" begin
         for (beam, volt, L, freq) in ((Beam(kinetic=350e3), -4e4, 0.2, 1.3e9),
                                       (Beam(kinetic=20e6; mass=M_PROTON, charge=1.0), 4e5, 0.3, 3.5e8),
-                                      (Beam(1e8), -1e7, 0.5, 1.3e9))
-            wide, narrow = (collect(structure_reference(beam, volt, L, freq, pi / 2, 1e-3; w=w))
-                            for w in (4e-3, 2e-3))
-            x, px = (4narrow - wide) / 3                   # the limit of sharp edges
+                                      (Beam(1e8), -1e7, 0.5, 1.3e9)),
+            philag in (pi / 2, 0.8), delta in (0.0, 0.05)
+
+            start = SVector(1e-4, 0, 0, 0, 0, delta)
+            field = structure_reference(beam, volt, L, freq, philag, start)
             m = 20
-            track(; edges...) = linepass(Lattice([RFCavity(L / m, volt / m, freq; philag=pi / 2,
-                energy=beam.energy, charge=beam.charge, edges...) for _ in 1:m]),
-                SVector(1e-3, 0, 0, 0, 0, 0.0), beam)
-            with, without = track(; both...), track()
-            @test abs(with[1] - x) < 0.005 * abs(without[1] - x)
-            @test abs(with[2] - px) < 0.1 * abs(without[2] - px)
+            track(; edges...) = linepass(Lattice([RFCavity(L / m, volt / m, freq; philag=philag,
+                energy=beam.energy, charge=beam.charge, edges...) for _ in 1:m]), start, beam)
+            with, without = track(; both...) - field, track() - field
+            @test abs(with[1]) < 0.01 * abs(without[1])
+            @test abs(with[2]) < 0.05 * abs(without[2]) + 5e-9
+            @test abs(with[5]) < 3e-6 && abs(with[6]) < 1e-5
         end
     end
 
-    # Bmad 20261217, `lcavity` of 1 m at 2.856 GHz (travelling wave) between the quadrupoles of
-    # ten FODO cells, two kicks on the way; x, px, y, py at the end, on the energy reached there.
-    @testset "accelerating linac against Bmad" begin
-        for (energy, volt, bmad, error) in (
-                (1e8, 1e7, [-0.000447802761858, 0.000772758774835, -0.00260274018622, 0.000854810023096], 4e-7),
-                (1e9, 2e7, [-5.76701630944e-05, 0.000966100908624, -0.00324147236875, 0.00106635160798], 3e-8),
-                (1e10, 2e7, [0.000136375507289, 0.00106823359429, -0.00358494521526, 0.00118385999112], 5e-9))
+    # Ten FODO cells with two cavities of 1 m each and two kicks on the way, orbit in 0.1 mm.
+    # The reference integrates the Lorentz force through every cavity.
+    @testset "accelerating linac" begin
+        for (energy, volt, error) in ((1e8, 1e7, 5e-4), (1e9, 2e7, 1e-4))
             beam = Beam(energy)
             momentum(E) = sqrt(E^2 - beam.mass^2) / p0c(beam)
-            function linac(; edges...)
-                E = energy
-                line = AbstractElement[]
+            pieces(; edges...) = r -> linepass(Lattice([RFCavity(0.25, -volt / 4, 2.856e9; philag=pi / 2,
+                energy=energy, charge=-1.0, edges...) for _ in 1:4]), r, beam)
+            function linac(cavity)
+                E, r = energy, 1e-4 * SVector(1, 0.5, -0.5, 0.2, 0, 0)
+                through(elements...) = linepass(Lattice(AbstractElement[elements...]), r, beam)
                 for cell in 1:10
                     for sign in (1, -1)
-                        push!(line, Quadrupole(0.2, 2sign * momentum(E); num_int_steps=10), Drift(0.3))
-                        append!(line, [RFCavity(0.25, -volt / 4, 2.856e9; philag=pi / 2, energy=energy,
-                                                charge=-1.0, edges...) for _ in 1:4])
-                        push!(line, Drift(0.3))
+                        r = through(Quadrupole(0.2, 2sign * momentum(E); num_int_steps=10), Drift(0.3))
+                        r = cavity(r)
+                        r = through(Drift(0.3))
                         E += volt
                     end
-                    cell == 3 && push!(line, Corrector(0.1, 0.0, 1e-3 * momentum(E)))
-                    cell == 6 && push!(line, Corrector(0.1, -1e-3 * momentum(E), 0.0))
+                    cell == 3 && (r = through(Corrector(0.1, 0.0, 1e-4 * momentum(E))))
+                    cell == 6 && (r = through(Corrector(0.1, -1e-4 * momentum(E), 0.0)))
                 end
-                r = linepass(Lattice(line), SVector(1e-3, 5e-4, -5e-4, 2e-4, 0.0, 0.0), beam)
-                return [r[1], r[2] / momentum(E), r[3], r[4] / momentum(E)]
+                return r[1:4] / 1e-4
             end
-            @test linac(; both...) ≈ bmad atol = error
-            @test maximum(abs, linac() - bmad) > 50 * maximum(abs, linac(; both...) - bmad)
+            field = linac(r -> structure_reference(beam, -volt, 1.0, 2.856e9, pi / 2, r))
+            @test linac(pieces(; both...)) ≈ field atol = error
+            @test norm(linac(pieces()) - field) > 50 * norm(linac(pieces(; both...)) - field)
         end
     end
 end

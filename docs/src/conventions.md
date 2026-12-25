@@ -280,7 +280,6 @@ TrackPad at low energy is physics that other elements leave out:
 | element | left out | size | negligible (below about 1 %) for |
 |---|---|---|---|
 | `RFCavity`, `AccelCavity` | RF edge focusing, of second order in ``V``, unless switched on | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` | see below |
-| `RFCavity`, `AccelCavity` | change of the RF focusing of first order with the energy of the particle | relative ``\delta_E/\beta_0`` | ``\lvert\delta_E\rvert<\beta_0/100`` |
 | `RFCavity`, `AccelCavity` | transit-time factor, and its change with speed | ``\sin(\omega g/2\beta c)/(\omega g/2\beta c)`` over a gap ``g`` | `volt` must be the effective voltage; its change is negligible when ``\Delta\beta/\beta`` across the bunch and the cavity is |
 | `StrongThinGaussianBeam`, `StrongGaussianBeam` | finite speed of the beams | kick too small by ``(1+\beta_w\beta_s)/[\beta_w(\beta_w+\beta_s)]``, about ``1+1/2\gamma^2`` for equal beams | ``\gamma>8`` |
 | `LongitudinalRFMap` | second order in ``\delta_E`` | — | small ``\delta_E`` |
@@ -619,18 +618,20 @@ computes ``P_0c=\beta_0E_0`` from the element's total energy and the beam's
 
 ```math
 \delta_E^+=\delta_E^--v\,I_0(\kappa r)\sin\phi,\qquad
-p_{x,y}^+=p_{x,y}^--\frac{v\,k}{2\beta_0^2\gamma_0^2}\,
+p_{x,y}^+=p_{x,y}^--\frac{v\,k}{2\beta^2\gamma^2}\,
 \frac{2I_1(\kappa r)}{\kappa r}\cos\phi\;(x,y),
 ```
 
-with ``v=\widehat qV/(P_0c)``, ``k=2\pi f/c``, ``\kappa=k/(\beta_0\gamma_0)`` and
-``r^2=x^2+y^2``. Both follow from the one Hamiltonian
-``(v/k)\cos\phi\,I_0(\kappa r)``, so the kick is symplectic. ``I_0(\kappa r)`` is how the
-component of the field that stays in step with a particle of speed ``\beta_0c``
-varies across the aperture; an energy kick without the transverse one is its limit for
-``\gamma_0\to\infty``. On the axis the transverse kick is a focal strength
-``\pi\widehat qV\cos\phi/[mc^2(\beta_0\gamma_0)^3\lambda]``, negligible in an
-electron ring (``10^{-11}`` m⁻¹ for 1 MV at 500 MHz and 5 GeV). AT, JuTrack and
+with ``v=\widehat qV/(P_0c)``, ``k=2\pi f/c``, ``\kappa=k/(\beta\gamma)`` and
+``r^2=x^2+y^2``. ``I_0(\kappa r)`` is how the component of the field that stays in step with
+a particle of speed ``\beta c`` varies across the aperture; an energy kick without the
+transverse one is its limit for ``\gamma\to\infty``. ``\beta`` and ``\gamma`` are those of
+the particle, not of the beam, at the mean of its energy before and after the kick. Both
+kicks, and a small one in ``z``, follow from the one Hamiltonian
+``(v/k)\cos\phi\,I_0(\kappa r)`` by the implicit midpoint rule, so the map is symplectic.
+Near the axis the transverse kick is a focal strength
+``\pi\widehat qV\cos\phi/[mc^2(\beta\gamma)^3\lambda]`` for a particle of the reference
+energy, negligible in an electron ring (``10^{-11}`` m⁻¹ for 1 MV at 500 MHz and 5 GeV). AT, JuTrack and
 earlier versions of TrackPad leave it out. ``V`` is the effective voltage, transit time
 included.
 
@@ -655,7 +656,10 @@ exit, and both leave a net focusing,
 \left(\frac{1}{4\beta_0^2}+\frac{1}{2\beta_0^2\gamma_0^2}\right).
 ```
 
-For 20 MV over 1 m the focal length is 100 m at 100 MeV and 10 km at 1 GeV.
+For 20 MV over 1 m the focal length is 100 m at 100 MeV and 10 km at 1 GeV. A particle that
+slips against the wave meets different fields at the two edges. That is part of its focusing of
+first order, so with an edge on, the kick in the middle takes
+``\kappa^2=k^2[1/(\beta\beta_0)-1]``; the sum is again that of ``k^2/(\beta\gamma)^2``.
 
 ```julia
 cavity = RFCavity(1.0, -20e6, 2.856e9; philag=π/2, energy=beam.energy, charge=beam.charge,
@@ -667,16 +671,17 @@ cavity = RFCavity(1.0, -20e6, 2.856e9; philag=π/2, energy=beam.energy, charge=b
   accurate to second order in ``\Delta E/E``. ``m`` elements of length ``L/m`` and voltage
   ``V/m`` do better, all with both edges on: those between two pieces cancel. Particles that
   change their speed also stay in the right phase that way.
-- **The field is a travelling wave that fills the length**, as in Bmad's `lcavity` with
-  `cavity_type = traveling_wave`. The backward wave of a standing-wave structure focuses as
+- **The field is a travelling wave that fills the length**, with the speed of the reference
+  particle. The backward wave of a standing-wave structure focuses as
   well, and adds half as much again to the first term for ``\pi`` mode. It is left out.
 - The momenta stay in units of the ``P_0`` of `beam`, also after an acceleration.
 
-A linac of ten FODO cells with twenty 1 m cavities agrees with Bmad to ``3\times10^{-7}``
-(from 100 MeV, 10 MV per cavity) and ``6\times10^{-9}`` (from 1 GeV, 20 MV) for an orbit of
-a few millimetres, in four pieces per cavity; without the edges the differences are
-``6\times10^{-5}`` and ``2\times10^{-5}``. At low energy the edges agree with the integrated
-motion through the field, for 350 keV electrons and 20 MeV protons.
+The reference for both kicks is the Lorentz force, integrated through the field of the wave with
+ends of a finite width that is taken to zero. A linac of ten FODO cells with twenty 1 m cavities
+in four pieces each agrees with it to ``2\times10^{-4}`` of the orbit amplitude from 100 MeV
+(10 MV per cavity) and ``3\times10^{-5}`` from 1 GeV (20 MV); without the edges the differences
+are ``10^{-1}`` and ``2\times10^{-2}``. 350 keV electrons and 20 MeV protons, on and off crest
+and on and off energy, agree as well.
 
 ### Other RF elements
 

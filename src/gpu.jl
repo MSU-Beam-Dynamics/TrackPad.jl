@@ -585,8 +585,9 @@ end
         end
         if powered
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
-            dpx, dpy, dd = _rf_gap_kick(x, y, phase, v, k, beti)
-            px += dpx; py += dpy; d += dd
+            edges = fringe_e != zero(T) || fringe_x != zero(T)
+            dpx, dpy, dz, dd = _rf_gap_kick(x, y, d, phase, v, k, edges, beti)
+            px += dpx; py += dpy; z += dz; d += dd
         end
         if L > zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
