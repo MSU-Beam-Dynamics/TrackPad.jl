@@ -1639,6 +1639,8 @@ end
 
 function _pals_element_definition(elem::RFCavity)
     phase = elem.freq > 0 ? elem.lag * elem.freq / _C_IO : 0.0
+    iszero(elem.fringe_entrance) && iszero(elem.fringe_exit) || @warn(
+        "write_pals: the edge focusing of cavity '$(elem.name)' is not written")
     return Dict{String,Any}(
         "kind" => "RFCavity",
         "length" => Float64(elem.L),

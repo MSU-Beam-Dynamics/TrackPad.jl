@@ -20,16 +20,24 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   `track_spin!(...; sokolov_ternov=:average)` or `:random` adds the spin flips to tracking.
 - **Spin on the GPU.** `track_spin!(coords, spins, gl)` and `invariant_spin_field(gl, coords,
   on_orbit)` for a `GPULattice`, which has two new last fields, `betagamma` and `anomaly`.
+- **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
+  with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
+  accelerating field almost cancel; what is left focuses with the square of the voltage,
+  `f = 4L (P0c/qV)²` on crest for `β0 = 1`. Off by default, and an error for `L = 0`. A linac
+  from 100 MeV with 10 MV per metre now agrees with Bmad's `lcavity` to 3e-7 instead of 6e-5.
 - **Transverse RF focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in
   `GPULattice`), of first order in the voltage: `π q V cosφ/[mc²(β0γ0)³λ]`. The kick
   now derives from one Hamiltonian with the `I0(kr/β0γ0)` dependence of the field
   across the aperture, and stays symplectic. 100 kV at 500 MHz have a focal length of
   2.4 m at 350 keV; for GeV electrons nothing changes. Hadron rings with strong RF at
-  low energy see a small tune shift. The focusing of second order in the voltage is
-  still left out; see the conventions page.
+  low energy see a small tune shift.
 
 ### Fixed
 
+- **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its
+  entrance and kicked in the middle. The phase is now that of the middle, as in `RFCavity`
+  and `AccelCavity`. For 5 MV at 400 MHz and 0.4 m the error of the symplectic condition was
+  4e-6 for 3 GeV electrons and 0.25 for 62 MeV protons. `L = 0` is unchanged.
 - **`read_madx` ignored attributes without a warning.** Now read: `K1`, `K2`, `E1`, `E2` of an
   `RBEND`, `K2` of an `SBEND`, and `TILT` of magnets and kickers. `-line` reverses a line,
   parenthesized groups and `-n*name` are understood, classes may be derived from classes, and a

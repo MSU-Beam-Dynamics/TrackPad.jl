@@ -1182,20 +1182,80 @@ kick is symplectic to roundoff for any `κr`; the sum is accurate to 1e-4 at `κ
 end
 
 """
+    _rf_edge_kick(x, y, delta, phase, v, k, L, sign, beti) -> (Δpx, Δpy, Δz, ΔδE)
+
+Kick at an end of the accelerating field of a cavity of length `L`: `sign` is `+1` at the
+entrance and `-1` at the exit. `v`, `k` and `phase` are those of `_rf_gap_kick`, so that the
+field at the edge is `g(z) = -(v/L) sin(phase)` in units of `P0c`. The field lines that spread
+out there give `Er = -(r/2) dEs/ds`, and through a sharp edge
+
+    H = ±g(z) (x² + y²)/(4β),    Δpx = ∓g x/(2β),
+
+with the velocity `β(δE)` of the particle. `H` depends on `z` and `δE` together, so the map comes
+from the generating function `z δE' + H(x, y, z, δE')`, solved for the new `δE'` with three
+Newton steps.
+
+The two edges cancel to first order in the voltage. What is left is the change of `x` and of `β`
+between them, `-(v sin(phase))² x/L [1/(4β0²) + 1/(2β0²γ0²)]`.
+"""
+@inline function _rf_edge_kick(x, y, delta, phase, v::T, k::T, L::T, sign::T, beti::T) where {T<:Real}
+    g = -sign * (v / L) * sin(phase)
+    r2 = (x * x + y * y) / 4
+    dg = sign * (v / L) * k * cos(phase) * r2        # r² dg/dz / 4, with dphase/dz = -k
+    d = delta
+    for _ in 1:3
+        betai, slope = _inverse_beta(d, beti)
+        d -= (d - delta + dg * betai) / (one(T) + dg * slope)
+    end
+    betai, slope = _inverse_beta(d, beti)
+    return -g * betai / 2 * x, -g * betai / 2 * y, g * r2 * slope, d - delta
+end
+
+# 1/β of a particle with the energy deviation `d`, and its derivative.
+@inline function _inverse_beta(d, beti::T) where {T<:Real}
+    p2 = one(T) + 2 * beti * d + d * d
+    p = sqrt(p2)
+    return (beti + d) / p, (one(T) - beti * beti) / (p2 * p)
+end
+
+@inline function _rf_edge(r::SVector{6}, phase, v::T, k::T, L::T, sign::T, beti::T) where {T<:Real}
+    dpx, dpy, dz, dd = _rf_edge_kick(r[1], r[3], r[6], phase, v, k, L, sign, beti)
+    return SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5] + dz, r[6] + dd)
+end
+
+"""
     pass!(elem::RFCavity, r::SVector{6,T}, beti=1.0) -> SVector{6,T}
 
 Track particle through an RF Cavity using drift-kick-drift.
 The kick is normalized by the reference `P0*c` reconstructed from
 `elem.energy` (total energy) and `beti`. It includes the transverse RF focusing of
-first order in the voltage, which falls as `1/(β0γ0)³`; see `_rf_gap_kick`.
+first order in the voltage, which falls as `1/(β0γ0)³`; see `_rf_gap_kick`. The focusing at
+the ends of the field (`_rf_edge_kick`) is added where `fringe_entrance` and `fringe_exit` ask
+for it.
 """
 function pass!(elem::RFCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
+    iszero(elem.fringe_entrance) || (r = _cavity_edge(elem, r, one(T), beti))
+    r = _cavity_body(elem, r, beti)
+    iszero(elem.fringe_exit) || (r = _cavity_edge(elem, r, -one(T), beti))
+    return r
+end
+
+@inline _rf_phase(elem::RFCavity{T}, z) where T =
+    -T(2pi) * elem.freq * ((z + elem.lag) / T(C_LIGHT)) - elem.philag
+
+@inline function _cavity_edge(elem::RFCavity{T}, r::SVector{6}, sign::T, beti::T) where T
+    elem.energy > zero(T) || return r
+    kick = elem.charge * elem.volt / _reference_p0c(elem.energy, beti)
+    return _rf_edge(r, _rf_phase(elem, r[5]), kick, _rf_k(elem), elem.L, sign, beti)
+end
+
+@inline function _cavity_body(elem::RFCavity{T}, r::SVector{6}, beti::T) where T
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
     end
     if elem.energy > zero(T)
         kick = elem.charge * elem.volt / _reference_p0c(elem.energy, beti)
-        phase = -T(2pi) * elem.freq * ((r[5] + elem.lag) / T(C_LIGHT)) - elem.philag
+        phase = _rf_phase(elem, r[5])
         dpx, dpy, ddelta = _rf_gap_kick(r[1], r[3], phase, kick, _rf_k(elem), beti)
         r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5], r[6] + ddelta)
     end
@@ -2470,11 +2530,13 @@ function pass!(elem::CrabCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,
     volt = elem.volt * (one(T) + elem.errors[1])
     phi = elem.phi + elem.errors[2]
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
-    ang = -elem.k * r[5] + phi
 
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)
     end
+    # The phase belongs to the middle, where the kick acts: with the `z` of the entrance
+    # the map is not symplectic.
+    ang = -elem.k * r[5] + phi
     kick = elem.charge * volt / p0c
     px_new = r[2] + kick * sin(ang)
     delta_new = r[6] - elem.k * kick * r[1] * cos(ang)
@@ -2486,6 +2548,18 @@ function pass!(elem::CrabCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,
 end
 
 function pass!(elem::AccelCavity{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
+    iszero(elem.fringe_entrance) || (r = _cavity_edge(elem, r, one(T), beti))
+    r = _cavity_body(elem, r, beti)
+    iszero(elem.fringe_exit) || (r = _cavity_edge(elem, r, -one(T), beti))
+    return r
+end
+
+@inline function _cavity_edge(elem::AccelCavity{T}, r::SVector{6}, sign::T, beti::T) where T
+    kick = elem.charge * elem.volt / max(_reference_p0c(elem.energy, beti), eps(T))
+    return _rf_edge(r, -elem.k * r[5] + elem.phis, -kick, elem.k, elem.L, sign, beti)
+end
+
+@inline function _cavity_body(elem::AccelCavity{T}, r::SVector{6}, beti::T) where T
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
     if elem.L > zero(T)
         r = drift6(r, elem.L / 2, beti)

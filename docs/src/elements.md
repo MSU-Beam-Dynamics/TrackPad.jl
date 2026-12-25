@@ -24,9 +24,9 @@ generated code:
 | Octupole | `Octupole(L, k3; name=:OCT, num_int_steps=1, ...)` |
 | Sector bend | `SBend(L, angle, e1=0, e2=0; name=:SBEND, ...)` |
 | Rectangular bend | `RBend(L, angle; name=:SBEND, ...)` |
-| RF cavity | `RFCavity(L, volt, freq, lag=0; energy, charge, name=:RFCA)` |
+| RF cavity | `RFCavity(L, volt, freq, lag=0; energy, charge, name=:RFCA, fringe_entrance=0, fringe_exit=0)` |
 | Crab cavity | `CrabCavity(L; volt, freq, phi, energy, charge, name=:CRABCAVITY)` |
-| Accelerating cavity | `AccelCavity(L; volt, freq, phis, energy, charge, name=:ACCELCAVITY)` |
+| Accelerating cavity | `AccelCavity(L; volt, freq, phis, energy, charge, name=:ACCELCAVITY, fringe_entrance=0, fringe_exit=0)` |
 | Corrector | `Corrector(L, hkick, vkick; name=:CORRECTOR)` |
 | Solenoid | `Solenoid(L, ks; name=:SOLENOID)` |
 

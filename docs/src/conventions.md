@@ -279,7 +279,8 @@ TrackPad at low energy is physics that other elements leave out:
 
 | element | left out | size | negligible (below about 1 %) for |
 |---|---|---|---|
-| `RFCavity`, `AccelCavity` | transverse RF focusing of second order in ``V`` | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` | see below |
+| `RFCavity`, `AccelCavity` | RF edge focusing, of second order in ``V``, unless switched on | on crest ``\Delta p_x/x\simeq-\frac{1}{4}\int(\hat qE_z/P_0c)^2\,\mathrm ds`` | see below |
+| `RFCavity`, `AccelCavity` | change of the RF focusing of first order with the energy of the particle | relative ``\delta_E/\beta_0`` | ``\lvert\delta_E\rvert<\beta_0/100`` |
 | `RFCavity`, `AccelCavity` | transit-time factor, and its change with speed | ``\sin(\omega g/2\beta c)/(\omega g/2\beta c)`` over a gap ``g`` | `volt` must be the effective voltage; its change is negligible when ``\Delta\beta/\beta`` across the bunch and the cavity is |
 | `StrongThinGaussianBeam`, `StrongGaussianBeam` | finite speed of the beams | kick too small by ``(1+\beta_w\beta_s)/[\beta_w(\beta_w+\beta_s)]``, about ``1+1/2\gamma^2`` for equal beams | ``\gamma>8`` |
 | `LongitudinalRFMap` | second order in ``\delta_E`` | — | small ``\delta_E`` |
@@ -288,13 +289,12 @@ TrackPad at low energy is physics that other elements leave out:
 The cavities do include the focusing of first order in ``V``
 ([RF Phase and Charge](@ref rf_phase)), which defocuses a bunching cavity: for 100 kV
 at 500 MHz its focal length at the zero crossing is 2.4 m for an electron of 350 keV,
-21 m at 1 MeV and 8 km at 10 MeV. The missing term acts on crest too, always focuses,
-and falls only as ``1/P_0^2``: over a gap a few centimetres long the same 100 kV give
-3 m at 350 keV, 22 m at 1 MeV, 1.6 km at 10 MeV and 140 km at 100 MeV. It grows
-with the square of the gradient, so a high-gradient linac needs it well above
-10 MeV. The cavity elements carry no field profile to compute it from. Compare it
-with the focusing of the lattice before trusting a line that contains cavities.
-Energies are not checked at run time.
+21 m at 1 MeV and 8 km at 10 MeV. The focusing at the edges of the field acts on crest
+too, always focuses, and falls only as ``1/P_0^2``: over a gap a few centimetres long the
+same 100 kV give 3 m at 350 keV, 22 m at 1 MeV, 1.6 km at 10 MeV and 140 km at
+100 MeV. It grows with the square of the gradient, so a high-gradient linac needs it well
+above 10 MeV. It is off by default; [RF Edge Focusing](@ref rf_edges) shows how to switch
+it on. Energies are not checked at run time.
 
 ### Dipole edge
 
@@ -634,7 +634,53 @@ electron ring (``10^{-11}`` m⁻¹ for 1 MV at 500 MHz and 5 GeV). AT, JuTrack a
 earlier versions of TrackPad leave it out. ``V`` is the effective voltage, transit time
 included.
 
-`AccelCavity` applies the same kick with the reference particle's energy gain taken
+### [RF Edge Focusing](@id rf_edges)
+
+At the ends of the accelerating field the field lines spread out, ``E_r=-(r/2)\,\mathrm
+dE_z/\mathrm ds``. `RFCavity` and `AccelCavity` with a length ``L`` add this at the entrance
+(upper sign) and at the exit when `fringe_entrance=1` and `fringe_exit=1`:
+
+```math
+H=\pm\frac{g(z)\,(x^2+y^2)}{4\beta},\qquad
+\Delta p_{x,y}=\mp\frac{g}{2\beta}(x,y),\qquad g=-\frac{v}{L}\sin\phi,
+```
+
+where ``g`` is the field in units of ``P_0c`` and ``\beta`` the velocity of the particle. The
+kick also changes ``\delta_E`` and ``z``, and is symplectic. An accelerating field focuses at
+the entrance and defocuses at the exit. The particle is closer to the axis and faster at the
+exit, and both leave a net focusing,
+
+```math
+\frac{\Delta p_x}{x}\simeq-\frac{(v\sin\phi)^2}{L}
+\left(\frac{1}{4\beta_0^2}+\frac{1}{2\beta_0^2\gamma_0^2}\right).
+```
+
+For 20 MV over 1 m the focal length is 100 m at 100 MeV and 10 km at 1 GeV.
+
+```julia
+cavity = RFCavity(1.0, -20e6, 2.856e9; philag=π/2, energy=beam.energy, charge=beam.charge,
+                  fringe_entrance=1, fringe_exit=1)
+```
+
+- **Both are off by default.** AT and JuTrack have no such focusing.
+- **Split a cavity with a large energy gain.** The element is one kick between two drifts,
+  accurate to second order in ``\Delta E/E``. ``m`` elements of length ``L/m`` and voltage
+  ``V/m`` do better, all with both edges on: those between two pieces cancel. Particles that
+  change their speed also stay in the right phase that way.
+- **The field is a travelling wave that fills the length**, as in Bmad's `lcavity` with
+  `cavity_type = traveling_wave`. The backward wave of a standing-wave structure focuses as
+  well, and adds half as much again to the first term for ``\pi`` mode. It is left out.
+- The momenta stay in units of the ``P_0`` of `beam`, also after an acceleration.
+
+A linac of ten FODO cells with twenty 1 m cavities agrees with Bmad to ``3\times10^{-7}``
+(from 100 MeV, 10 MV per cavity) and ``6\times10^{-9}`` (from 1 GeV, 20 MV) for an orbit of
+a few millimetres, in four pieces per cavity; without the edges the differences are
+``6\times10^{-5}`` and ``2\times10^{-5}``. At low energy the edges agree with the integrated
+motion through the field, for 350 keV electrons and 20 MeV protons.
+
+### Other RF elements
+
+`AccelCavity` applies the same kicks with the reference particle's energy gain taken
 out. `CrabCavity` and `AccelCavity` use the same ``\widehat qV/(P_0c)``
 normalization and expose `charge` for the signed reference charge. Their phase
 depends on ``-kz`` because ``z=-c\Delta t``.
@@ -823,6 +869,8 @@ do not run JuTrack: its side of every comparison is frozen in
   thereby reproduces PTC (`exact=true`) and MAD-X, which JuTrack and AT do not;
   `_curved_multipole_field(..., Val(false))` recovers their kick for
   comparison. Pure dipoles are unaffected and still agree to the bit.
+- **`CrabCavity`** takes the RF phase in the middle, where it kicks. JuTrack takes it at the
+  entrance, which is not symplectic for a cavity with a length.
 - **Dipole edges** carry the longitudinal term that makes the AT-style fringe
   map symplectic (`SYMPLECTIC_BEND_EDGE`); JuTrack and AT omit it.
 - **`Translation`** applies its longitudinal `ds` with the drift-consistent

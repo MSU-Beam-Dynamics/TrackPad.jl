@@ -43,6 +43,8 @@ function supported_gpu_elements(::Type{T}, energy::T) where T
               polynom_b=T[0, 0.9, 1.4, 0], polynom_a=T[0, 0.3, 0, 0]),
         RFCavity(T(0.1), T(2e5), T(80e6), T(2e-4); energy=energy),
         RFCavity(T(0.1), T(2e5), T(80e6), T(2e-4); energy=energy, charge=T(-1)),
+        RFCavity(T(0.1), T(2e6), T(80e6), T(2e-4); energy=energy, philag=T(1),
+                 fringe_entrance=1, fringe_exit=1),
         Corrector(T(0.12), T(2e-5), T(-3e-5)),
         Solenoid(T(0.18), T(0.25)),
         ThinMultipole(zero(T), z4, T[0, 0.02, -0.03, 0.01]; max_order=3),

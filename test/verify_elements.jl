@@ -77,7 +77,10 @@ end
 
         # RF/cavity and related maps.
         _assert_parity("RFCavity", RFCavity(0.3, 2.0e6, 500.0e6, 0.002; h = 1200.0, philag = 0.3, energy = ENERGY_VAL))
-        _assert_parity("CrabCavity", CrabCavity(0.3; volt = 2.0e6, freq = 500.0e6, phi = 0.1, energy = ENERGY_VAL))
+        # JuTrack takes the RF phase at the entrance and kicks in the middle, which is not
+        # symplectic. At this energy the difference is the slip over half the length.
+        _assert_divergence("CrabCavity", CrabCavity(0.3; volt = 2.0e6, freq = 500.0e6, phi = 0.1, energy = ENERGY_VAL);
+                           lo = 1.0e-15, hi = 2.0e-15)
         _assert_parity("AccelCavity", AccelCavity(0.0; volt = 2.5e6, freq = 500.0e6, h = 1200.0, phis = 0.2, energy = ENERGY_VAL))
         # Auxiliary helpers.
         _assert_parity("Solenoid", Solenoid(0.5, 0.8))
@@ -293,6 +296,25 @@ end
     boosted = pass!(LorentzBoost(0.03), reference, beti)
     restored = pass!(InvLorentzBoost(0.03), boosted, beti)
     @test restored ≈ reference atol=1.0e-15
+end
+
+# The kick of a cavity acts in the middle of its length, at the phase that the particle has
+# there. A cavity of zero length cannot tell where the phase was taken.
+@testset "Cavities with a length" begin
+    L = 0.4
+    form = kron(Matrix(1.0I, 3, 3), [0 1; -1 0])
+    r = SVector(5.0e-3, 2.0e-3, -3.0e-3, 1.0e-3, 2.0e-3, 1.0e-3)
+    for beam in (Beam(3.0e9), Beam(1.0e9; mass=M_PROTON, charge=1.0))
+        rf = (energy=beam.energy, charge=beam.charge)
+        for cavity in (l -> RFCavity(l, 5.0e6, 4.0e8; philag=0.3, rf...),
+                       l -> AccelCavity(l; volt=5.0e6, freq=4.0e8, phis=0.3, rf...),
+                       l -> CrabCavity(l; volt=5.0e6, freq=4.0e8, phi=0.3, rf...))
+            split = Lattice([Drift(L / 2), cavity(0.0), Drift(L / 2)])
+            @test linepass(Lattice([cavity(L)]), r, beam) == linepass(split, r, beam)
+            map = transfer_map(Lattice([cavity(L)]), beam; reference=r, h=1.0e-6)
+            @test norm(map' * form * map - form, Inf) < 1.0e-8
+        end
+    end
 end
 
 # Reference implementation of the collective wake kick: cloud-in-cell

@@ -86,7 +86,7 @@ const GPU_BEAMBEAM = Int32(12)   # StrongThinGaussianBeam
 #              [17]=fringe_entrance  [18]=fringe_exit
 #   RFCAV:
 #              [2]=volt  [3]=freq  [4]=lag  [5]=energy  [6]=h  [7]=philag
-#              [8]=charge
+#              [8]=charge  [9]=fringe_entrance  [10]=fringe_exit
 #   CORR:      [2]=xkick  [3]=ykick
 #   SOL:       [2]=ks
 #   THIN:      [2..5]=pa[1..4]  [6..9]=pb[1..4]
@@ -613,19 +613,33 @@ end
         energy = @inbounds fparams[5, i]
         philag = @inbounds fparams[7, i]
         charge = @inbounds fparams[8, i]
+        fringe_e = @inbounds fparams[9, i]
+        fringe_x = @inbounds fparams[10, i]
+        powered = energy > zero(T)
+        p0c = energy / beti                          # P0*c = β0 E0, `energy` is total
+        v   = powered ? charge * volt / p0c : zero(T)
+        k   = T(2*pi) * freq / T(2.99792458e8)
+        if powered && fringe_e != zero(T)
+            phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
+            dpx, dpy, dz, dd = _rf_edge_kick(x, y, d, phase, v, k, L, one(T), beti)
+            px += dpx; py += dpy; z += dz; d += dd
+        end
         if L > zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
         end
-        if energy > zero(T)
-            p0c   = energy / beti                    # P0*c = β0 E0, `energy` is total
-            k     = T(2*pi) * freq / T(2.99792458e8)
+        if powered
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
-            dpx, dpy, dd = _rf_gap_kick(x, y, phase, charge * volt / p0c, k, beti)
+            dpx, dpy, dd = _rf_gap_kick(x, y, phase, v, k, beti)
             q = _gpu_spin(_spin_cavity_kick, q, px, py, d, dpx, dpy, dd, sc)
             px += dpx; py += dpy; d += dd
         end
         if L > zero(T)
             x, px, y, py, z, d = _gpu_drift(x, px, y, py, z, d, L/T(2), beti)
+        end
+        if powered && fringe_x != zero(T)
+            phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
+            dpx, dpy, dz, dd = _rf_edge_kick(x, y, d, phase, v, k, L, -one(T), beti)
+            px += dpx; py += dpy; z += dz; d += dd
         end
 
     elseif etype == GPU_CORR
@@ -711,6 +725,7 @@ function _validate_gpu_element(elem)
     end
     for field in (:rad, :fringe_entrance, :fringe_exit,
                   :fringe_quad_entrance, :fringe_quad_exit)
+        elem isa RFCavity && continue                 # its edges are in the kernel
         if hasproperty(elem, field) && !iszero(getproperty(elem, field))
             throw(ArgumentError("GPU tracking does not support `$field` for $(typeof(elem))"))
         end
@@ -773,6 +788,8 @@ function _gpu_fparams(::Type{T}, elem) where T
         fp[6] = T(hasproperty(elem, :h)      ? elem.h      : 0)
         fp[7] = T(hasproperty(elem, :philag) ? elem.philag : 0)
         fp[8] = T(hasproperty(elem, :charge) ? elem.charge : 1)
+        fp[9]  = T(elem.fringe_entrance)
+        fp[10] = T(elem.fringe_exit)
 
     elseif et == GPU_CORR
         fp[1] = T(elem.L)
