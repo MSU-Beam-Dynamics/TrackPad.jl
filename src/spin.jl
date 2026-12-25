@@ -710,29 +710,55 @@ end
     elem.charge * elem.volt / _reference_p0c(elem.energy, sc.beti) * sin(elem.phis)
 
 # The drifts of the element change no momentum, so its ends tell what the kick did.
-@inline function _spin_cavity(elem, r, q, across::F, sc::SpinContext) where F
-    r1 = pass!(elem, r, sc.beti)
+@inline function _spin_cavity(body::B, elem, r, q, across::F, sc::SpinContext) where {B,F}
+    r1 = body(elem, r, sc.beti)
     gain = r1[6] - r[6] + _reference_gain(elem, sc)
     return r1, _spin_gap(q, r, r1, gain, across(_spin_gamma((r[6] + r1[6]) / 2, sc)), sc)
 end
 
-# In the wave that travels with the particle, Bφ = β Er/c: the two forces cancel to 1/γ²,
-# the anomalous part of the precession cancels altogether, and the Thomas term leaves
-# -(γ - 1) times the deflection.
-_spin_pass(elem::Union{RFCavity,AccelCavity}, r::SVector{6}, q::SVector, sc::SpinContext) =
-    _spin_cavity(elem, r, q, γ -> 1 - γ, sc)
+# In the wave that travels with the reference particle, cBφ = β0 Er. For that particle the two
+# forces cancel to 1/γ0², the anomalous part of the precession cancels altogether, and the
+# Thomas term leaves -(γ0 - 1) times the deflection. A particle of another energy has the
+# deflection of the element, which is that of the reference particle, but turns its spin by
+#     -(β0γ0)² [1/(γ+1) + (1 - β/β0)(aγ + γ/(γ+1))]    times it.
+@inline function _spin_wave(γ, sc::SpinContext{T}) where T
+    γ0, β0 = sc.beti * sc.betagamma, one(T) / sc.beti
+    β = _safe_sqrt_pz(γ * γ - one(T)) / γ
+    slower = (γ0 - γ) * (γ0 + γ) / (γ * γ * γ0 * γ0 * β0 * (β0 + β))      # 1 - β/β0
+    thomas = one(T) / (γ + one(T))
+    return -sc.betagamma^2 * (thomas + slower * (sc.anomaly + thomas) * γ)
+end
+
+function _spin_pass(elem::Union{RFCavity,AccelCavity}, r::SVector{6}, q::SVector,
+                    sc::SpinContext{T}) where T
+    iszero(elem.fringe_entrance) || ((r, q) = _spin_cavity_edge(elem, r, q, one(T), sc))
+    r, q = _spin_cavity(_cavity_body, elem, r, q, γ -> _spin_wave(γ, sc), sc)
+    iszero(elem.fringe_exit) || ((r, q) = _spin_cavity_edge(elem, r, q, -one(T), sc))
+    return r, q
+end
+
+# At the edge of the field Er is large and Bφ stays finite.
+@inline function _spin_cavity_edge(elem, r::SVector{6}, q, sign::T, sc::SpinContext{T}) where T
+    r1 = _cavity_edge(elem, r, sign, sc.beti)
+    return r1, _spin_electric_kick(q, r[2], r[4], r1[2] - r[2], r1[4] - r[4], r1[6], sc)
+end
+
+# Deflection by a transverse electric field alone, as by a strong beam at rest: the spin turns by
+# β² [aγ + γ/(γ+1)] times the deflection.
+@inline _spin_electric_kick(q, px, py, dpx, dpy, δE, sc::SpinContext{T}) where T =
+    _spin_strong_beam(q, px, py, dpx, dpy, δE, zero(T), sc)
 
 # The kick alone, for the packed kernels.
 @inline function _spin_cavity_kick(q, px, py, δE, dpx, dpy, gain, sc::SpinContext{T}) where T
     none = zero(T)
     return _spin_gap(q, SVector(none, px, none, py, none, δE),
                      SVector(none, px + dpx, none, py + dpy, none, δE + gain), gain,
-                     one(T) - _spin_gamma(δE + gain / 2, sc), sc)
+                     _spin_wave(_spin_gamma(δE + gain / 2, sc), sc), sc)
 end
 
 # Deflection by the magnetic field on the axis of a TM110 mode.
 _spin_pass(elem::CrabCavity, r::SVector{6}, q::SVector, sc::SpinContext) =
-    _spin_cavity(elem, r, q, γ -> 1 + sc.anomaly * γ, sc)
+    _spin_cavity(pass!, elem, r, q, γ -> 1 + sc.anomaly * γ, sc)
 
 # ── Wiggler ──
 function _spin_wiggler_rotation(elem::Wiggler{T}, r, q, Zw::T, ds::T, Aw::T, Po::T,

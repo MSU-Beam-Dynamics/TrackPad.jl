@@ -622,6 +622,7 @@ end
         if powered && fringe_e != zero(T)
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
             dpx, dpy, dz, dd = _rf_edge_kick(x, y, d, phase, v, k, L, one(T), beti)
+            q = _gpu_spin(_spin_electric_kick, q, px, py, dpx, dpy, d + dd, sc)
             px += dpx; py += dpy; z += dz; d += dd
         end
         if L > zero(T)
@@ -639,6 +640,7 @@ end
         if powered && fringe_x != zero(T)
             phase = -T(2*pi) * freq * (z + lag) / T(2.99792458e8) - philag
             dpx, dpy, dz, dd = _rf_edge_kick(x, y, d, phase, v, k, L, -one(T), beti)
+            q = _gpu_spin(_spin_electric_kick, q, px, py, dpx, dpy, d + dd, sc)
             px += dpx; py += dpy; z += dz; d += dd
         end
 

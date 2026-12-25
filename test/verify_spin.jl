@@ -64,6 +64,8 @@ roll(angle) = TrackPad._frame_rotation(angle)
         ThinMultipole(0.3, [1e-4, 0.1, 1.0, 5.0], [2e-4, 0.2, 2.0, 9.0]; max_order=3, shift...),
         Corrector(0.2, 1e-4, 2e-4; shift...), Solenoid(0.5, 0.3; shift...), Solenoid(0.5, 0.0),
         RFCavity(0.4, 5e6, 5e8; philag=0.4, rf...), AccelCavity(0.4; volt=5e6, freq=5e8, phis=0.4, rf...),
+        RFCavity(0.4, 5e8, 5e8; philag=0.4, rf..., fringe_entrance=1, fringe_exit=1),
+        AccelCavity(0.4; volt=5e8, freq=5e8, phis=0.4, rf..., fringe_entrance=1),
         CrabCavity(0.4; volt=5e6, freq=4e8, phi=0.3, rf...),
         LongitudinalRFMap(1e-3, RFCavity(0.0, 5e6, 5e8; h=100.0, rf...)),
         Wiggler(0.4; lw=0.1, Bmax=1.2, Nsteps=8, By=[1.0, 1, 0, 1, 1, 0.3], energy=beam.energy, shift...),
@@ -154,6 +156,19 @@ end
     gap = RFCavity(0.0, 5e7, 4e8; philag=1.2, energy=1e8, charge=-1.0)
     _, R = spin_map(Lattice([gap]), SVector(2e-3, 1e-3, -1e-3, 2e-3, 0.0, 1e-3), beam)
     @test (R[3, 2] - R[2, 3]) / 2 ≈ -2.01939e-3 rtol = 5e-3
+
+    # a wave in 1 m with sharp ends, on crest and off, and for a particle of twice the energy
+    # of the beam: the rotation about y, for an offset and for a slope
+    for (r, philag, wy) in (
+            (SVector(1e-3, 0, 0, 0, 0, 0.0), pi / 2, -1.59143e-6), (SVector(1e-3, 0, 0, 0, 0, 0.0), 0.8, 8.86575e-6),
+            (SVector(0, 1e-3, 0, 0, 0, 0.0), pi / 2, -5.81591e-5), (SVector(0, 1e-3, 0, 0, 0, 0.0), 0.8, -3.75775e-5),
+            (SVector(1e-3, 0, 0, 0, 0, 1.0), pi / 2, -3.00251e-7), (SVector(1e-3, 0, 0, 0, 0, 1.0), 0.8, 2.38280e-6),
+            (SVector(0, 1e-3, 0, 0, 0, 1.0), pi / 2, -1.76982e-5), (SVector(0, 1e-3, 0, 0, 0, 1.0), 0.8, -1.21618e-5))
+        structure = Lattice([RFCavity(0.1, -1e6, 2.856e9; philag=philag, energy=1e8, charge=-1.0,
+                                      fringe_entrance=1, fringe_exit=1) for _ in 1:10])
+        _, R = spin_map(structure, r, beam)
+        @test (R[1, 3] - R[3, 1]) / 2 ≈ wy atol = 5e-9
+    end
 
     # wiggler that starts at its peak field, and one that starts in between
     for (phase, reference) in (
@@ -323,6 +338,35 @@ end
     r, R = spin_map(line, SVector(1e-3, 5e-4, -5e-4, 2e-4, 0.0, 0.0), Beam(3e9))
     @test r[1:4] ≈ [0.000164643889624, 0.00108323372356, -0.00363477881294, 0.00120119643721] atol = 1e-8
     @test norm(R - rows([0.999989624783,0.000125410648425,0.00455352587302,-0.000161005504442,0.999969430209,0.00781746284525,-0.0045524062796,-0.00781811488011,0.999959075501]), Inf) < 5e-8
+
+    # The same line with two accelerating cavities of 1 m in each cell, against Bmad's travelling-wave
+    # `lcavity` tracked with `bmad_standard`. Its Runge-Kutta spin differs from that by 9e-5, and
+    # integration of the Thomas-BMT equation through every cavity confirms `bmad_standard`.
+    for (energy, volt, reference, tol) in (
+            (1e8, 1e7, [0.999999756878,1.84762007146e-06,0.000697309694167,-2.69909406521e-06,0.999999254471,0.00122108544039,-0.0006973069182,-0.00122108702562,0.999999011354], 1.5e-6),
+            (1e9, 2e7, [0.999997078319,2.03925631809e-05,0.00241721691888,-2.97461443849e-05,0.999992512652,0.00386959354307,-0.0024171199094,-0.00386965414023,0.9999895916], 5e-8),
+            (1e10, 2e7, [0.999894764595,0.00147275417639,0.014432280873,-0.00182549899676,0.99969917295,0.0244587643936,-0.0143919175052,-0.0244825365799,0.999596657714], 2e-7))
+        beam = Beam(energy)
+        function linac(; edges...)
+            E = energy
+            p() = p0c(Beam(E)) / p0c(beam)
+            line = AbstractElement[]
+            for i in 1:10
+                for sign in (1, -1)
+                    push!(line, Quadrupole(0.2, 2sign * p(); num_int_steps=10), Drift(0.3))
+                    append!(line, [RFCavity(0.25, -volt / 4, 2.856e9; philag=pi / 2, energy=energy,
+                                            charge=-1.0, edges...) for _ in 1:4])
+                    push!(line, Drift(0.3))
+                    E += volt
+                end
+                i == 3 && push!(line, Corrector(0.1, 0.0, 1e-3 * p()))
+                i == 6 && push!(line, Corrector(0.1, -1e-3 * p(), 0.0))
+            end
+            return spin_map(Lattice(line), SVector(1e-3, 5e-4, -5e-4, 2e-4, 0.0, 0.0), beam)[2]
+        end
+        @test norm(linac(; fringe_entrance=1, fringe_exit=1) - rows(reference), Inf) < tol
+        @test norm(linac() - rows(reference), Inf) > 4e-5
+    end
 
     # a bend after acceleration turns the spin by aγθ with the new energy
     beam = Beam(1e9)
@@ -566,6 +610,7 @@ end
     base = spin_ring(SBend, 4)
     rf = (energy=5e9, charge=-1.0)
     elements = [base.elements; Octupole(0.1, 50.0); RFCavity(0.1, -2e6, 5e8; philag=0.1, rf...);
+                RFCavity(0.1, -2e8, 5e8; rf..., fringe_entrance=1, fringe_exit=1);
                 ThinMultipole(0.1, [1e-5, 0.1, 0, 0], [0, 0.1, 1.0, 0]); Marker(:m);
                 SBend(0.5, 1e-3, 0.01, 0.02; polynom_a=[1e-4, 0, 0, 0], polynom_b=[1e-4, 0.1, 0, 0],
                       fringe_bend_entrance=3, fringe_bend_exit=2, fint1=0.5, gap=0.02);

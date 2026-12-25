@@ -113,7 +113,7 @@ spin tune of the 24 GeV proton ring in the tests (``a\gamma=46``) is converged t
 | Ends of a bend | ``\int B_s\,ds=\pm hy`` from the field lines that leave the magnet, whenever `fringe_bend_*` is on |
 | Ends of quadrupoles, sextupoles, octupoles | the same from their potential, with `fringe_*` on |
 | `Solenoid` | exact inside, with the radial field at the ends |
-| `RFCavity`, `AccelCavity` | the accelerating field on a particle with a slope, any energy gain; the transverse fields of the synchronous wave |
+| `RFCavity`, `AccelCavity` | the accelerating field on a particle with a slope, any energy gain; the transverse fields of the synchronous wave; the electric field at the ends, with `fringe_*` on |
 | `CrabCavity` | deflection by the magnetic field of a TM110 mode |
 | `Wiggler` | the field of the element, in the steps of its integrator |
 | `StrongThinGaussianBeam`, `StrongGaussianBeam` | electric and magnetic field of the opposing beam |
@@ -129,11 +129,16 @@ speed of the strong beam it is built with, `StrongThinGaussianBeam` that of ligh
 
 ``\gamma`` is that of the particle, ``(E_0+\delta_E P_0c)/mc^2``. In a linac, accelerate with
 `RFCavity`, which leaves the gain in ``\delta_E``; `AccelCavity` takes the gain of the reference
-particle out, so the spin downstream would turn as at ``E_0``. The cavities have the focusing of
-first order in the voltage (see [RF Phase and Charge](@ref rf_phase)). That of second order, from
-the field at the two ends of an accelerating structure, is left out of orbit and spin. In a 1 GeV
-linac with 20 MV/m it changes both by about 1 %; with the end kicks ``\mp qV/(2LE)\,(x,y)`` added by
-hand, TrackPad agrees with Bmad's travelling-wave cavity to 3e-8.
+particle out, so the spin downstream would turn as at ``E_0``.
+
+In a linac, switch on the [RF edge focusing](@ref rf_edges) with `fringe_entrance=1` and
+`fringe_exit=1`: from 1 GeV with 20 MV/m it changes orbit and spin by about 1 %. The deflection at
+the edges comes from the electric field alone and turns the spin by
+``\beta^2[a\gamma+\gamma/(\gamma+1)]`` times its angle. For ten FODO cells with twenty 1 m
+cavities the rotation then agrees with Bmad's travelling-wave cavity (`bmad_standard`) to 3e-8 from
+1 GeV and 1e-6 from 100 MeV; without the edges the differences are 5e-5 and 6e-5. Integration of the
+Thomas-BMT equation through every cavity gives the same to 4e-8 and 5e-7. Bmad's Runge-Kutta
+tracking, with the same orbit, has a spin that differs from all of these by 9e-5.
 
 ## Invariant spin field
 
