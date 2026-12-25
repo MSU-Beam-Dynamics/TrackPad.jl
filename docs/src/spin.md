@@ -131,14 +131,13 @@ speed of the strong beam it is built with, `StrongThinGaussianBeam` that of ligh
 `RFCavity`, which leaves the gain in ``\delta_E``; `AccelCavity` takes the gain of the reference
 particle out, so the spin downstream would turn as at ``E_0``.
 
-In a linac, switch on the [RF edge focusing](@ref rf_edges) with `fringe_entrance=1` and
-`fringe_exit=1`: from 1 GeV with 20 MV/m it changes orbit and spin by about 1 %. The deflection at
-the edges comes from the electric field alone and turns the spin by
-``\beta^2[a\gamma+\gamma/(\gamma+1)]`` times its angle. For ten FODO cells with twenty 1 m
-cavities the rotation then agrees with Bmad's travelling-wave cavity (`bmad_standard`) to 3e-8 from
-1 GeV and 1e-6 from 100 MeV; without the edges the differences are 5e-5 and 6e-5. Integration of the
-Thomas-BMT equation through every cavity gives the same to 4e-8 and 5e-7. Bmad's Runge-Kutta
-tracking, with the same orbit, has a spin that differs from all of these by 9e-5.
+In a cavity the deflection by the wave turns the spin by ``-(\gamma-1)`` times its angle, with
+``\gamma`` of the particle: the electric and magnetic forces nearly cancel and the Thomas precession
+is left. In a linac, switch on the [RF edge focusing](@ref rf_edges) with `fringe_entrance=1` and
+`fringe_exit=1`. The deflection at the edges comes from the electric field alone and turns the spin
+by ``\beta^2[a\gamma+\gamma/(\gamma+1)]`` times its angle. Without the edges, a linac of twenty 1 m
+cavities with 10 to 20 MV each has an error of a few per cent of the rotation at 100 MeV, and of
+2e-3 of it at 10 GeV.
 
 ## Invariant spin field
 
@@ -186,32 +185,54 @@ A photon takes momentum along the direction of flight, so ``\partial\hat n/\part
 ``p_x`` and ``p_y`` shrinking in proportion. Bmad and Xsuite keep them fixed; the difference is 0.3 %
 in the test ring. The rates hold for ``g`` close to 2 and are refused for hadrons.
 
-## Comparison with other codes
+## Accuracy
 
-Pinned in `test/verify_spin.jl`, for 5 GeV electrons (``a\gamma=11.3``) and 24 GeV protons
-(``a\gamma=45.9``). The ring has 24 bends, a vertical kicker, a solenoid and sextupoles.
+The reference is the Thomas-BMT equation itself, integrated together with the Lorentz force through
+the field of every element. `test/thomas_bmt.jl` does this independently of the tracking code, and
+`test/verify_spin.jl` compares the rotation matrices and what follows from them, for 5 GeV
+electrons (``a\gamma=11.3``) and 24 GeV protons (``a\gamma=45.9``) unless noted. The ring has
+24 bends, a vertical kicker, a solenoid and sextupoles; its orbit reaches 4 mm.
 
-| Quantity | Reference | Difference: electrons | protons |
-|----------|-----------|-----------|---------|
-| Rotation in bends and quadrupoles with their fringes | direct integration of smooth fringe fields | 1e-10 | 9e-10 |
-| Rotation in other magnets | Bmad, Runge-Kutta | 1e-8 | 1e-7 |
+| Quantity | Difference from the Thomas-BMT equation: electrons | protons |
+|----------|-----------|---------|
+| Rotation in quadrupoles, sextupoles, octupoles, solenoids, `ExactSBend` | 5e-11 | 2e-10 |
+| Rotation in a corrector of 1 mrad | 1e-9 | 4e-9 |
+| Rotation in bends and quadrupoles with smooth fringes | 1e-10 | 9e-10 |
+| Closed-orbit spin tune | 5e-12 | 3e-10 |
+| ``\hat n_0`` | 5e-10 | 4e-9 |
+| Invariant spin field, carried once around by the equation, 4-D and 6-D | 2e-9 | 2e-8 |
+| Cavity with edges, 350 keV and 100 MeV electrons, 20 MeV protons, 20 pieces | 4e-10 | 9e-9 |
+| Linac of ten cells, from 100 MeV, 1 GeV and 10 GeV, orbit 0.1 mm | 4e-9 | |
+| Beam-beam lens, electrons and 275 GeV protons | 3e-12 | 3e-8 |
+
+As a check of the polarization without its formula, 1000 electrons of 2.5 GeV were tracked for
+64000 turns with quantum excitation in a ring with a strong solenoid: their polarization fell with a
+time constant of 3.4e7 turns, for which `radiative_polarization` gives 3.3e7. The statistical error
+is 4.5 %.
+
+### Other codes
+
+Bmad (20261217) and Xsuite (0.122) were compared as well. They make approximations of their own, so
+a difference does not say which side is wrong; the equation does.
+
+| Quantity | Code | Difference: electrons | protons |
+|----------|------|-----------|---------|
 | Closed-orbit spin tune | Bmad | 1e-9 | 6e-8 |
 | | Xsuite, without the solenoid | 7e-10 | 2e-9 |
 | ``\hat n_0`` | Bmad | 1e-9 | 1e-7 |
 | Invariant spin field, 4-D | average of Bmad tracking | 3e-9 | 1e-7 |
 | Invariant spin field, 6-D | Bmad `spin_stroboscope` | 1e-6 | 5e-5 (its convergence) |
-| Rotation by a beam-beam lens, 18 GeV e⁻ on 275 GeV p | Bmad `beambeam` | 1e-10 | 1e-7 |
+| Beam-beam lens, 18 GeV e⁻ on 275 GeV p | Bmad `beambeam` | 1e-10 | |
 | Equilibrium polarization (0.09 and 0.12) | Bmad, Xsuite | 1e-3, 2e-3 of it | |
 | Polarization time without depolarization | Bmad, Xsuite | their digits, 4e-6 | |
 
-As a check without the formula, 1000 electrons of 2.5 GeV were tracked for 64000 turns with quantum
-excitation in a ring with a strong solenoid: their polarization fell with a time constant of 3.4e7
-turns, for which `radiative_polarization` gives 3.3e7. The statistical error is 4.5 %.
+Where they leave the equation:
 
-The codes differ in some places. The ring is compared without the bend fringe because Bmad leaves
-out a term of second order there, the transverse part ``(p_y/p_s)\int B_s\,ds`` of the field
-that bulges out of the magnet. It changes the spin tune of this ring, whose vertical orbit reaches
-4 mm, by 8e-6 (electrons) and 3e-5 (protons); direct integration confirms it. Xsuite leaves out
-the spin rotation by the end fields of bends and solenoids. For the polarization, both take one
-or a few points per magnet: their bends had to be cut into slices, 8 for Bmad and 40 for Xsuite,
-because the spin turns by 3 rad in a bend of the test ring.
+- Bmad leaves out a term of second order in the bend fringe, the transverse part
+  ``(p_y/p_s)\int B_s\,ds`` of the field that bulges out of the magnet. It changes the spin tune of
+  this ring by 8e-6 (electrons) and 3e-5 (protons). The rings are compared without the fringe.
+- The spin of Bmad's Runge-Kutta tracking through a travelling-wave cavity is off by 9e-5 in a linac
+  of twenty cavities from 1 GeV, with the right orbit. Its `bmad_standard` tracking is not.
+- Xsuite leaves out the spin rotation by the end fields of bends and solenoids.
+- For the polarization both take one or a few points per magnet. Their bends had to be cut into
+  slices, 8 for Bmad and 40 for Xsuite, because the spin turns by 3 rad in a bend of the test ring.

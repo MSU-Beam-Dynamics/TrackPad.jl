@@ -4,14 +4,15 @@ using PolySeries
 using StaticArrays
 using LinearAlgebra
 
+Base.include(@__MODULE__, joinpath(@__DIR__, "thomas_bmt.jl"))
+
 # Spin transport, the closed-orbit direction n0 and the invariant spin field.
 #
-# External references (made once, pinned here):
-#   * "direct integration": Lorentz force and Thomas-BMT equation through smooth Maxwellian
-#     fringe fields with DOP853 (relative tolerance 1e-12), in the limit of a hard edge;
-#   * Bmad 20261217 with Runge-Kutta tracking through hard-edge fields, and its program
-#     `spin_stroboscope`;
-#   * Xsuite (xtrack 0.122).
+# The reference is the Thomas-BMT equation with the Lorentz force. `thomas_bmt.jl` integrates both
+# through the field of each element, a line or one turn of a ring. The smooth fringe fields of bends
+# and quadrupoles were integrated once with DOP853 (relative tolerance 1e-12, limit of a hard edge),
+# and so was the field of a beam; their results are pinned here. Other codes are compared in a test
+# set of their own. They have approximations too, and they do not decide what is right.
 # Components are along (x, y, s); matrices are written row by row.
 
 rows(v) = SMatrix{3,3}(v)'
@@ -118,7 +119,7 @@ end
     end
 end
 
-@testset "Elements against direct integration" begin
+@testset "Fringes, gaps and wigglers against the Thomas-BMT equation" begin
     r0(beam) = SVector(2e-3, 1e-3, -3e-4, 2e-4, 0.0, deltae_from_deltap(2e-3, beam.beta))
     n = 40
     bend(e1, e2) = (ExactBend(1.0, 0.15, e1, e2; num_int_steps=n),
@@ -157,19 +158,6 @@ end
     _, R = spin_map(Lattice([gap]), SVector(2e-3, 1e-3, -1e-3, 2e-3, 0.0, 1e-3), beam)
     @test (R[3, 2] - R[2, 3]) / 2 ≈ -2.01939e-3 rtol = 5e-3
 
-    # a wave in 1 m with sharp ends, on crest and off, and for a particle of twice the energy
-    # of the beam: the rotation about y, for an offset and for a slope
-    for (r, philag, wy) in (
-            (SVector(1e-3, 0, 0, 0, 0, 0.0), pi / 2, -1.59143e-6), (SVector(1e-3, 0, 0, 0, 0, 0.0), 0.8, 8.86575e-6),
-            (SVector(0, 1e-3, 0, 0, 0, 0.0), pi / 2, -5.81591e-5), (SVector(0, 1e-3, 0, 0, 0, 0.0), 0.8, -3.75775e-5),
-            (SVector(1e-3, 0, 0, 0, 0, 1.0), pi / 2, -3.00251e-7), (SVector(1e-3, 0, 0, 0, 0, 1.0), 0.8, 2.38280e-6),
-            (SVector(0, 1e-3, 0, 0, 0, 1.0), pi / 2, -1.76982e-5), (SVector(0, 1e-3, 0, 0, 0, 1.0), 0.8, -1.21618e-5))
-        structure = Lattice([RFCavity(0.1, -1e6, 2.856e9; philag=philag, energy=1e8, charge=-1.0,
-                                      fringe_entrance=1, fringe_exit=1) for _ in 1:10])
-        _, R = spin_map(structure, r, beam)
-        @test (R[1, 3] - R[3, 1]) / 2 ≈ wy atol = 5e-9
-    end
-
     # wiggler that starts at its peak field, and one that starts in between
     for (phase, reference) in (
             (0.0, [0.999999999866,-1.637189066517e-05,-4.810374873631e-08,1.637187871079e-05,0.9999999713515,-0.0002388074979811,5.201347757734e-08,0.0002388074971616,0.9999999714855]),
@@ -182,22 +170,61 @@ end
     end
 end
 
-@testset "Elements against Bmad" begin
-    r0(beam) = SVector(1e-3, 2e-4, -1.5e-3, 1e-4, 0.0, deltae_from_deltap(2e-3, beam.beta))
-    tilted = (r1=roll(0.3), r2=roll(-0.3))
-    for (kind, energy, elem, reference) in (
-        (:electron, 5e9, Quadrupole(0.5, 1.2; num_int_steps=40), [0.999972595889,-4.00807403065e-05,-0.00740309826998,-4.49356570494e-05,0.999934062913,-0.0114833708843,0.00740307039326,0.0114833888558,0.999906658808]),
-        (:electron, 5e9, Quadrupole(0.5, 1.2; num_int_steps=40, tilted...), [0.999999991587,3.78748931398e-06,0.000129663358377,-1.97602394914e-06,0.99990244724,-0.0139676769457,-0.000129703611785,0.0139676765719,0.999902438835]),
-        (:electron, 5e9, Sextupole(0.3, 200.0; num_int_steps=40), [0.999999908671,4.83993520356e-07,0.00042738515351,2.48602231585e-09,0.999999352172,-0.00113826890079,-0.000427385427552,0.0011382687979,0.999999260843]),
-        (:electron, 5e9, Solenoid(0.8, 0.4), [0.949320881707,0.314307863905,-0.000655928316428,-0.314306619767,0.949320300187,0.00152197988616,0.00110105631318,-0.00123868467553,0.999998626667]),
-        (:electron, 5e9, Corrector(0.2, 0.0, 1e-3), [0.999999999997,-2.26457513594e-06,-1.26220960808e-08,2.26455839565e-06,0.99992380244,0.01234460648,-1.53341545896e-08,-0.01234460648,0.999923802442]),
-        (:proton, 24e9, Quadrupole(0.5, 1.2; num_int_steps=40), [0.999605271336,-0.00059050740621,-0.0280883039323,-0.00063406565373,0.999050246034,-0.0435683814249,0.0280873544061,0.0435689935647,0.998655517845]),
-        (:proton, 24e9, Solenoid(0.8, 0.4), [0.628006448171,0.778206057847,-0.00179793968876,-0.778096280636,0.627953677416,0.0155034538195,0.0131939045192,-0.00833729878291,0.999878197748]),
-        (:proton, 24e9, Corrector(0.2, 1e-3, 0.0), [0.998902411533,4.39651089691e-06,0.0468398571011,-4.39665484299e-06,0.99999999999,-9.99527286529e-08,-0.0468398571011,-1.06095662878e-07,0.998902411543]))
-        beam = spin_beam(kind, energy)
-        _, R = spin_map(Lattice([elem]), r0(beam), beam)
-        @test norm(R - rows(reference), Inf) < (kind === :electron ? 1e-8 : 1e-7)
+@testset "Magnets against the Thomas-BMT equation" begin
+    n = 40
+    rolled = Quadrupole(0.5, 1.2 * cos(0.6); polynom_a=[0, -1.2 * sin(0.6), 0, 0])
+    for kind in (:electron, :proton), delta in (-0.02, 2e-3)
+        beam = spin_beam(kind, kind === :electron ? 5e9 : 24e9)
+        r = SVector(1e-3, 2e-4, -1.5e-3, 1e-4, 0.0, deltae_from_deltap(delta, beam.beta))
+        for (elem, same) in (
+                (Drift(1.0), nothing), (Quadrupole(0.5, 1.2; num_int_steps=n), nothing),
+                (Quadrupole(0.5, 1.2; num_int_steps=n, r1=roll(0.3), r2=roll(-0.3)), rolled),
+                (Sextupole(0.3, 200.0; num_int_steps=n), nothing), (Octupole(0.3, 9e4; num_int_steps=n), nothing),
+                (Solenoid(0.8, 0.4), nothing), (Corrector(0.2, 1e-3, -1e-3), nothing),
+                (ExactBend(1.0, 0.15; num_int_steps=n, fringe_bend_entrance=0, fringe_bend_exit=0), nothing))
+            r1, R = spin_map(Lattice([elem]), r, beam)
+            field, S = bmt_map(Lattice([something(same, elem)]), r, beam)
+            @test norm(r1 - field, Inf) < 5e-10
+            @test norm(R - S, Inf) < 1e-8
+        end
     end
+end
+
+@testset "Cavities against the Thomas-BMT equation" begin
+    turn(R) = SVector(R[3, 2] - R[2, 3], R[1, 3] - R[3, 1], R[2, 1] - R[1, 2]) / 2
+    pieces(m, L, volt, freq, philag, beam; edges...) =
+        Lattice([RFCavity(L / m, volt / m, freq; philag=philag, energy=beam.energy, charge=beam.charge,
+                          edges...) for _ in 1:m])
+    both = (fringe_entrance=1, fringe_exit=1)
+    beams = ((Beam(kinetic=350e3), 1.3e9, 0.1), (Beam(kinetic=20e6; mass=M_PROTON, charge=1.0), 3.5e8, 0.1),
+             (Beam(1e8), 2.856e9, 0.5))
+    for (beam, freq, L) in beams, philag in (pi / 2, 0.8), delta in (-0.05, 0.0, 0.5)
+        r = SVector(1e-4, 5e-5, -2e-4, 1e-4, 0.0, delta)
+        # strong, with the ends as kicks of their own
+        volt = beam.charge * 0.02 * p0c(beam)
+        _, S = bmt_map(pieces(1, L, volt, freq, philag, beam), r, beam)
+        with, without = (norm(turn(spin_map(pieces(20, L, volt, freq, philag, beam; edges...), r, beam)[2]) - turn(S))
+                         for edges in (both, (;)))
+        @test with < 5e-3 * norm(turn(S))
+        @test 10with < without
+        # weak and parallel to the axis: the ends do nothing on their own, and the whole field
+        # turns the spin by -(γ - 1) times the deflection
+        philag == 0.8 || continue
+        r = SVector(1e-4, 0, -2e-4, 0, 0, delta)
+        volt = beam.charge * 1e-5 * p0c(beam)
+        _, S = bmt_map(pieces(1, L, volt, freq, philag, beam), r, beam)
+        for edges in (both, (;))
+            _, R = spin_map(pieces(20, L, volt, freq, philag, beam; edges...), r, beam)
+            @test turn(R) ≈ turn(S) rtol = 5e-3
+        end
+    end
+    # at the crest of its deflection a crab cavity is a magnet of no length
+    beam = Beam(3e9)
+    r = SVector(1e-3, 2e-4, -1e-3, 3e-4, 0.0, 1e-3)
+    crab = CrabCavity(0.0; volt=5e6, freq=4e8, phi=pi / 2, energy=3e9, charge=-1.0)
+    r1, R = spin_map(Lattice([crab]), r, beam)
+    @test abs(r1[2] - r[2]) > 1e-3
+    @test norm(R - bmt_impulse(SpinState(r), SVector(0.0, r[2] - r1[2], 0.0), beam).S, Inf) < 1e-8
 end
 
 @testset "Fourth order in the step" begin
@@ -236,39 +263,36 @@ end
     @test f.plim ≈ 1
 end
 
-@testset "Closed-orbit direction and spin tune against Bmad and Xsuite" begin
-    # Bmad gives (n0, tune) or the equivalent (-n0, 1 - tune).
-    for (kind, energy, tune, n0, tolerance) in (
-            (:electron, 5e9, 0.347307470647, [0.005015712131737673, 0.9999701004686155, 0.005885643601034488], 1e-8),
-            (:proton, 24e9, 1 - 0.147800312914, [0.19948579412468206, 0.954359659326829, -0.22226798823047822], 2e-7))
+@testset "Ring against the Thomas-BMT equation" begin
+    for (kind, energy, tolerance) in ((:electron, 5e9, 2e-9), (:proton, 24e9, 2e-8))
         beam = spin_beam(kind, energy)
-        spin = closed_orbit_spin(spin_ring(ExactBend, 40; fringe=false), beam)
-        @test spin.orbit[1, 1:4] ≈ [6.207134389e-05, 1.414517055e-05, 3.226498696894e-03, -1.128056664321e-03] atol = 1e-9
-        @test spin.tune ≈ tune atol = tolerance
-        @test spin.n0[1, :] ≈ n0 atol = tolerance
-        @test spin.n0[end, :] ≈ spin.n0[1, :] atol = 1e-12
+        ring = spin_ring(ExactBend, 40; fringe=false)
+        spin = closed_orbit_spin(ring, beam)
+        start = SVector{6}(spin.orbit[1, :])
+        r, R = bmt_map(ring, start, beam; n=800)
+        @test norm(r[1:4] - start[1:4], Inf) < 1e-9
+        axis = SVector(R[3, 2] - R[2, 3], R[1, 3] - R[3, 1], R[2, 1] - R[1, 2])
+        axis[2] < 0 && (axis = -axis)
+        turns = atan(norm(axis), tr(R) - 1) / 2pi
+        turns = R[1, 3] > R[3, 1] ? 1 - turns : turns
+        @test spin.tune ≈ turns atol = (kind === :electron ? 1e-10 : 2e-9)
+        @test spin.n0[1, :] ≈ axis / norm(axis) atol = tolerance
+        # n0 along the ring
+        state = SpinState(start)
+        for (i, elem) in enumerate(ring.elements)
+            state = bmt(elem, state, beam; n=800)
+            i % 10 == 0 && @test norm(state.S * spin.n0[1, :] - spin.n0[i+1, :], Inf) < tolerance
+        end
         expanded = closed_orbit_spin(spin_ring(SBend, 40; fringe=false), beam)
-        @test expanded.tune ≈ tune atol = 3e-5
-    end
-    # elsewhere in the ring, with the fringe of the bends
-    ring = spin_ring(ExactBend, 40)
-    spin = closed_orbit_spin(ring, Beam(5e9))
-    for (name, n0) in (:vk => [3.203647282e-04, 0.9999633723572, 8.5528539386e-03],
-                       :sol => [0.0227203228143, 0.9981678320386, 0.0560782133727],
-                       :sx2 => [0.0430414541262, 0.9986014876562, -0.0307001967136])
-        @test spin.n0[only(findelem(ring, name)) + 1, :] ≈ n0 atol = 2e-6
-    end
-    # With the fringe, Bmad leaves out the transverse part of the field that bulges out of
-    # the magnet, (py/ps)∫Bs ds, which direct integration confirms: 8.4e-6 in the tune.
-    @test spin.tune - 0.347342672016 ≈ -8.4e-6 atol = 2e-7
+        @test expanded.tune ≈ turns atol = 3e-5
 
-    # Xsuite, whose solenoid does not turn the spin at its ends, on the ring without it
-    for (kind, energy, tune, n0) in (
-            (:electron, 5e9, 0.3471396804, [0.0069629825506736685, 0.9999622129059285, -0.0052047703386179645]),
-            (:proton, 24e9, 1 - 0.1452574406, [0.1698685160344618, 0.9702632776742525, -0.17243508708225924]))
-        spin = closed_orbit_spin(spin_ring(ExactBend, 40; fringe=false, solenoid=false), spin_beam(kind, energy))
-        @test spin.tune ≈ tune atol = 1e-8
-        @test spin.n0[1, :] ≈ n0 atol = 2e-6
+        # the invariant spin field at z, carried once around by the equation, is the field there
+        ring = spin_ring(ExactBend, 20; fringe=false)
+        field(z) = invariant_spin_field(ring, z, beam)
+        z = start + SVector(1e-3, 0.0, 1e-3, 0.0, 0.0, 0.0)
+        z1, R1 = bmt_map(ring, z, beam; n=800)
+        @test norm(field(z).n - spin.n0[1, :]) > 1e-3
+        @test R1 * field(z).n ≈ field(z1).n atol = 5e-8
     end
 end
 
@@ -300,72 +324,57 @@ end
     @test invariant_spin_field(ring, bunch, beam; threaded=true).n == g.n
     @test_logs (:warn, r"not converged") invariant_spin_field(ring, z, beam; max_turns=128)
 
-    # Bmad: stroboscopic average over 4096 turns of its Runge-Kutta tracking, RF off
-    for (kind, energy, r, n, tolerance) in (
-            (:electron, 5e9, [0.000637255965, 9.90245707e-05, 0.00344100017, -0.00111614713], [0.0053503078, 0.9999471694, 0.0087768191], 1e-8),
-            (:electron, 5e9, [0.00188096482, 0.000282557401, 0.00390481192, -0.0010903954], [0.0062227725, 0.9998658713, 0.0151498050], 1e-8),
-            (:proton, 24e9, [-0.000509620174, -6.31210217e-05, 0.00297004715, -0.0011196407], [0.1898732107, 0.9550557798, -0.2276326454], 3e-7),
-            (:proton, 24e9, [0.00187995925, 0.00028230036, 0.00398904878, -0.00112830243], [0.2278972644, 0.9520601732, -0.2040692613], 3e-7))
-        g = invariant_spin_field(spin_ring(ExactBend, 20; fringe=false), SVector(r..., 0.0, 0.0),
-                                 spin_beam(kind, energy))
-        @test g.n ≈ n atol = tolerance
-    end
-
-    # Bmad's `spin_stroboscope` in six dimensions. Its last doubling of the turns still
-    # changed the field by 3e-6 (electrons) and 7e-5 (protons).
-    for (kind, energy, volt, offset, n, tune, plim, tolerance) in (
-            (:electron, 5e9, -4e6, [1e-3, 0, 1e-3, 0, 0, 5e-4], [0.01068264, 0.99984552, 0.01395775], 0.34736, 0.99997, 3e-6),
-            (:proton, 24e9, 20e6, [5e-4, 0, 5e-4, 0, 0, 0], [0.22157639, 0.95235462, -0.20958194], 1 - 0.14770, 0.99977, 7e-5))
+    # In six dimensions, with a cavity that acts on the orbit
+    for (kind, energy, volt, offset) in ((:electron, 5e9, -4e6, [1e-3, 0, 1e-3, 0, 0, 5e-4]),
+                                         (:proton, 24e9, 20e6, [5e-4, 0, 5e-4, 0, 0, 0]))
         beam = spin_beam(kind, energy)
-        base = spin_ring(ExactBend, 10; fringe=false)
-        rf = RFCavity(0.0, volt, 132 * 2.99792458e8 * beam.beta / total_length(base);
-                      energy=energy, charge=beam.charge)
+        base = spin_ring(ExactBend, 20; fringe=false)
+        rf = RFCavity(0.2, volt, 132 * 2.99792458e8 * beam.beta / (total_length(base) + 0.2);
+                      energy=energy, charge=beam.charge, fringe_entrance=1, fringe_exit=1)
         ring6 = Lattice([base.elements; rf]; periodic=true)
         co6 = find_closed_orbit_6d(ring6, beam; tol=1e-12)
-        g = invariant_spin_field(ring6, co6 + SVector{6}(offset), beam; orbit=co6)
-        @test g.n ≈ n atol = tolerance
-        @test g.tune ≈ tune atol = 1e-5
-        @test g.plim ≈ plim atol = 1e-5
+        z = co6 + SVector{6}(offset)
+        z1, R = bmt_map(ring6, z, beam; n=800)
+        g, g1 = (invariant_spin_field(ring6, x, beam; orbit=co6, tol=2e-6) for x in (z, z1))
+        @test R * g.n ≈ g1.n atol = 5e-7
     end
 end
 
 @testset "Linac" begin
-    # FODO line with two correctors at 3 GeV, against Bmad's Runge-Kutta tracking
-    cell = AbstractElement[Quadrupole(0.2, 2.0; num_int_steps=10), Drift(1.6),
-                           Quadrupole(0.2, -2.0; num_int_steps=10), Drift(1.6)]
-    line = Lattice([repeat(cell, 3); Corrector(0.1, 0.0, 1e-3); repeat(cell, 3);
-                    Corrector(0.1, -1e-3, 0.0); repeat(cell, 4)])
-    r, R = spin_map(line, SVector(1e-3, 5e-4, -5e-4, 2e-4, 0.0, 0.0), Beam(3e9))
-    @test r[1:4] ≈ [0.000164643889624, 0.00108323372356, -0.00363477881294, 0.00120119643721] atol = 1e-8
-    @test norm(R - rows([0.999989624783,0.000125410648425,0.00455352587302,-0.000161005504442,0.999969430209,0.00781746284525,-0.0045524062796,-0.00781811488011,0.999959075501]), Inf) < 5e-8
-
-    # The same line with two accelerating cavities of 1 m in each cell, against Bmad's travelling-wave
-    # `lcavity` tracked with `bmad_standard`. Its Runge-Kutta spin differs from that by 9e-5, and
-    # integration of the Thomas-BMT equation through every cavity confirms `bmad_standard`.
-    for (energy, volt, reference, tol) in (
-            (1e8, 1e7, [0.999999756878,1.84762007146e-06,0.000697309694167,-2.69909406521e-06,0.999999254471,0.00122108544039,-0.0006973069182,-0.00122108702562,0.999999011354], 1.5e-6),
-            (1e9, 2e7, [0.999997078319,2.03925631809e-05,0.00241721691888,-2.97461443849e-05,0.999992512652,0.00386959354307,-0.0024171199094,-0.00386965414023,0.9999895916], 5e-8),
-            (1e10, 2e7, [0.999894764595,0.00147275417639,0.014432280873,-0.00182549899676,0.99969917295,0.0244587643936,-0.0143919175052,-0.0244825365799,0.999596657714], 2e-7))
+    # Ten FODO cells with two correctors, at 3 GeV and with two accelerating cavities of 1 m in
+    # each cell. The Thomas-BMT equation is integrated through all of it.
+    function linac(energy, volt, m; edges...)
         beam = Beam(energy)
-        function linac(; edges...)
-            E = energy
-            p() = p0c(Beam(E)) / p0c(beam)
-            line = AbstractElement[]
-            for i in 1:10
-                for sign in (1, -1)
-                    push!(line, Quadrupole(0.2, 2sign * p(); num_int_steps=10), Drift(0.3))
-                    append!(line, [RFCavity(0.25, -volt / 4, 2.856e9; philag=pi / 2, energy=energy,
-                                            charge=-1.0, edges...) for _ in 1:4])
-                    push!(line, Drift(0.3))
-                    E += volt
-                end
-                i == 3 && push!(line, Corrector(0.1, 0.0, 1e-3 * p()))
-                i == 6 && push!(line, Corrector(0.1, -1e-3 * p(), 0.0))
+        E = energy
+        p() = p0c(Beam(E)) / p0c(beam)
+        line = AbstractElement[]
+        for i in 1:10
+            for sign in (1, -1)
+                push!(line, Quadrupole(0.2, 2sign * p(); num_int_steps=10), Drift(0.3))
+                volt == 0 ? push!(line, Drift(1.0)) :
+                    append!(line, [RFCavity(1 / m, -volt / m, 2.856e9; philag=pi / 2, energy=energy,
+                                            charge=-1.0, edges...) for _ in 1:m])
+                push!(line, Drift(0.3))
+                E += volt
             end
-            return spin_map(Lattice(line), SVector(1e-3, 5e-4, -5e-4, 2e-4, 0.0, 0.0), beam)[2]
+            i == 3 && push!(line, Corrector(0.1, 0.0, 1e-4 * p()))
+            i == 6 && push!(line, Corrector(0.1, -1e-4 * p(), 0.0))
         end
-        @test norm(linac(; fringe_entrance=1, fringe_exit=1) - rows(reference), Inf) < tol
-        @test norm(linac() - rows(reference), Inf) > 4e-5
+        return Lattice(line), beam
+    end
+    r = SVector(1e-4, 5e-5, -5e-5, 2e-5, 0.0, 0.0)
+    line, beam = linac(3e9, 0.0, 1)
+    r1, R = spin_map(line, r, beam)
+    field, S = bmt_map(line, r, beam)
+    @test norm(r1 - field, Inf) < 2e-9
+    @test norm(R - S, Inf) < 5e-9
+    both = (fringe_entrance=1, fringe_exit=1)
+    for (energy, volt) in ((1e8, 1e7), (1e9, 2e7), (1e10, 2e7))
+        whole, beam = linac(energy, volt, 1)
+        _, S = bmt_map(whole, r, beam)
+        errors = [norm(spin_map(linac(energy, volt, 4; edges...)[1], r, beam)[2] - S, Inf) for edges in (both, (;))]
+        @test errors[1] < 5e-8
+        @test errors[2] > 3e-6
     end
 
     # a bend after acceleration turns the spin by aγθ with the new energy
@@ -460,13 +469,6 @@ end
         turned = hypot(R[3, 2] - R[2, 3], R[1, 3] - R[3, 1]) / 2
         @test turned / norm(out[[2, 4]] - r[[2, 4]]) ≈ ratio atol = 2e-6
     end
-    # Bmad's `beambeam` element: 18 GeV electrons through 6.9e10 protons of 275 GeV
-    beam = Beam(18e9)
-    lens = StrongThinGaussianBeam(beambeam_amplitude(beam, 6.9e10, -1), 9e-5, 8e-6)
-    out, R = spin_map(Lattice([lens]), r, beam)
-    @test out[2] - r[2] ≈ 3.04647521825e-05 rtol = 1e-7
-    @test norm(R - rows([0.999999187297,4.02702734068e-06,0.00127490769236,2.50995521834e-06,0.999986854932,-0.0051273732387,-0.00127491158169,0.00512737227163,0.99998604223]), Inf) < 1e-9
-
     # A round lens in a ring, and its Taylor map
     ring = Lattice([spin_ring(SBend, 4).elements; StrongThinGaussianBeam(2e-9, 1e-4, 1e-4)]; periodic=true)
     beam = Beam(5e9)
@@ -489,6 +491,61 @@ end
 radiating(lat, rad) = Lattice(AbstractElement[
     hasproperty(e, :rad) ? TrackPad._replace_element_fields(e, (rad=rad,)) : e for e in lat.elements];
     periodic=lat.periodic)
+
+@testset "Other codes" begin
+    # Comparisons, not references. Bmad 20261217, with Runge-Kutta tracking through hard-edge
+    # fields; it gives (n0, tune) or the equivalent (-n0, 1 - tune).
+    for (kind, energy, tune, n0, tolerance) in (
+            (:electron, 5e9, 0.347307470647, [0.005015712131737673, 0.9999701004686155, 0.005885643601034488], 1e-8),
+            (:proton, 24e9, 1 - 0.147800312914, [0.19948579412468206, 0.954359659326829, -0.22226798823047822], 2e-7))
+        spin = closed_orbit_spin(spin_ring(ExactBend, 40; fringe=false), spin_beam(kind, energy))
+        @test spin.tune ≈ tune atol = tolerance
+        @test spin.n0[1, :] ≈ n0 atol = tolerance
+    end
+    # Xsuite (xtrack 0.122), whose solenoid does not turn the spin at its ends, on the ring without it
+    for (kind, energy, tune, n0) in (
+            (:electron, 5e9, 0.3471396804, [0.0069629825506736685, 0.9999622129059285, -0.0052047703386179645]),
+            (:proton, 24e9, 1 - 0.1452574406, [0.1698685160344618, 0.9702632776742525, -0.17243508708225924]))
+        spin = closed_orbit_spin(spin_ring(ExactBend, 40; fringe=false, solenoid=false), spin_beam(kind, energy))
+        @test spin.tune ≈ tune atol = 1e-8
+        @test spin.n0[1, :] ≈ n0 atol = 2e-6
+    end
+    # Bmad: stroboscopic average over 4096 turns of its Runge-Kutta tracking, RF off
+    for (kind, energy, r, n, tolerance) in (
+            (:electron, 5e9, [0.000637255965, 9.90245707e-05, 0.00344100017, -0.00111614713], [0.0053503078, 0.9999471694, 0.0087768191], 1e-8),
+            (:electron, 5e9, [0.00188096482, 0.000282557401, 0.00390481192, -0.0010903954], [0.0062227725, 0.9998658713, 0.0151498050], 1e-8),
+            (:proton, 24e9, [-0.000509620174, -6.31210217e-05, 0.00297004715, -0.0011196407], [0.1898732107, 0.9550557798, -0.2276326454], 3e-7),
+            (:proton, 24e9, [0.00187995925, 0.00028230036, 0.00398904878, -0.00112830243], [0.2278972644, 0.9520601732, -0.2040692613], 3e-7))
+        g = invariant_spin_field(spin_ring(ExactBend, 20; fringe=false), SVector(r..., 0.0, 0.0),
+                                 spin_beam(kind, energy))
+        @test g.n ≈ n atol = tolerance
+    end
+
+    # Bmad's `spin_stroboscope` in six dimensions. Its last doubling of the turns still
+    # changed the field by 3e-6 (electrons) and 7e-5 (protons).
+    for (kind, energy, volt, offset, n, tune, plim, tolerance) in (
+            (:electron, 5e9, -4e6, [1e-3, 0, 1e-3, 0, 0, 5e-4], [0.01068264, 0.99984552, 0.01395775], 0.34736, 0.99997, 3e-6),
+            (:proton, 24e9, 20e6, [5e-4, 0, 5e-4, 0, 0, 0], [0.22157639, 0.95235462, -0.20958194], 1 - 0.14770, 0.99977, 7e-5))
+        beam = spin_beam(kind, energy)
+        base = spin_ring(ExactBend, 10; fringe=false)
+        rf = RFCavity(0.0, volt, 132 * 2.99792458e8 * beam.beta / total_length(base);
+                      energy=energy, charge=beam.charge)
+        ring6 = Lattice([base.elements; rf]; periodic=true)
+        co6 = find_closed_orbit_6d(ring6, beam; tol=1e-12)
+        g = invariant_spin_field(ring6, co6 + SVector{6}(offset), beam; orbit=co6)
+        @test g.n ≈ n atol = tolerance
+        @test g.tune ≈ tune atol = 1e-5
+        @test g.plim ≈ plim atol = 1e-5
+    end
+
+    # Bmad's `beambeam` element: 18 GeV electrons through 6.9e10 protons of 275 GeV
+    r = SVector(3e-5, 1e-4, -2e-5, 2e-4, 0.0, 0.0)
+    beam = Beam(18e9)
+    lens = StrongThinGaussianBeam(beambeam_amplitude(beam, 6.9e10, -1), 9e-5, 8e-6)
+    out, R = spin_map(Lattice([lens]), r, beam)
+    @test out[2] - r[2] ≈ 3.04647521825e-05 rtol = 1e-7
+    @test norm(R - rows([0.999999187297,4.02702734068e-06,0.00127490769236,2.50995521834e-06,0.999986854932,-0.0051273732387,-0.00127491158169,0.00512737227163,0.99998604223]), Inf) < 1e-9
+end
 
 @testset "Sokolov-Ternov spin flips" begin
     st = 8 / (5 * sqrt(3))
@@ -567,7 +624,8 @@ end
     @test p.tune ≈ on_orbit.tune atol = 1e-6
     @test 1 / p.time ≈ 1 / p.time_st + 1 / p.time_depolarization
 
-    # Bmad: ∂n/∂δ of its spin map integrated over bends cut into 8 slices. (Its printed summary
+    # Two codes that evaluate the same formula. Bmad: ∂n/∂δ of its spin map integrated over bends
+    # cut into 8 slices. (Its printed summary
     # samples each magnet once, too little where the spin turns by 3 rad in a bend.)
     @test p.polarization ≈ 0.08941 rtol = 3e-3
     @test p.time_st / p.time_depolarization ≈ 9.135 rtol = 3e-3
@@ -610,7 +668,7 @@ end
     base = spin_ring(SBend, 4)
     rf = (energy=5e9, charge=-1.0)
     elements = [base.elements; Octupole(0.1, 50.0); RFCavity(0.1, -2e6, 5e8; philag=0.1, rf...);
-                RFCavity(0.1, -2e8, 5e8; rf..., fringe_entrance=1, fringe_exit=1);
+                RFCavity(0.1, -2e7, 5e8; rf..., fringe_entrance=1, fringe_exit=1);
                 ThinMultipole(0.1, [1e-5, 0.1, 0, 0], [0, 0.1, 1.0, 0]); Marker(:m);
                 SBend(0.5, 1e-3, 0.01, 0.02; polynom_a=[1e-4, 0, 0, 0], polynom_b=[1e-4, 0.1, 0, 0],
                       fringe_bend_entrance=3, fringe_bend_exit=2, fint1=0.5, gap=0.02);
