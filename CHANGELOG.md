@@ -43,6 +43,8 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- `write_pals` warns if the energy or charge of a cavity is not that of the beam in the file.
+  They are read back as those of the beam, which is a 1 GeV electron if `beam` was left out.
 - **`read_madx` ignored attributes without a warning.** Now read: `K1`, `K2`, `E1`, `E2` of an
   `RBEND`, `K2` of an `SBEND`, and `TILT` of magnets and kickers. `-line` reverses a line,
   parenthesized groups and `-n*name` are understood, classes may be derived from classes, and a

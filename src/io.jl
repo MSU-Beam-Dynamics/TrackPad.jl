@@ -1482,6 +1482,9 @@ end
 Write a canonical PALS document containing a `BeginningEle`, one `BeamLine`,
 one `Lattice`, and a final `use` statement. Repeated TrackPad element names are
 given occurrence-specific PALS names so no parameters are lost.
+
+The file describes one beam, `beam`, or a 1 GeV electron without it. A cavity gets the energy and
+charge of that beam when the file is read; there is a warning if it has others now.
 """
 function write_pals(filename::AbstractString, lat::Lattice;
                     beam::Union{Beam,Nothing} = nothing,
@@ -1503,6 +1506,7 @@ function write_pals(filename::AbstractString, lat::Lattice;
         ),
     ))
     push!(element_names, "beginning")
+    other_beam = Tuple{String,Union{RFCavity,CrabCavity}}[]
 
     for elem in lat.elements
         base_name = string(_elem_name(elem))
@@ -1511,7 +1515,10 @@ function write_pals(filename::AbstractString, lat::Lattice;
         pals_name = occurrence == 1 ? base_name : "$(base_name)__$(occurrence)"
         push!(facility, Dict(pals_name => _pals_element_definition(elem)))
         push!(element_names, pals_name)
+        elem isa Union{RFCavity,CrabCavity} && !_cavity_fits(elem, reference_beam) &&
+            push!(other_beam, (pals_name, elem))
     end
+    isempty(other_beam) || _warn_other_beam(other_beam, reference_beam, beam === nothing)
 
     push!(facility, Dict(
         branch_name => Dict(
@@ -1635,6 +1642,20 @@ function _pals_element_definition(elem::SBend)
     end
     isempty(strengths) || (definition["MagneticMultipoleP"] = strengths)
     return definition
+end
+
+# The file has no energy or charge of a cavity: the reader takes those of the beam.
+_cavity_fits(elem, beam) = iszero(elem.volt) ||
+    isapprox(elem.energy, beam.energy; rtol=1e-6) && isapprox(elem.charge, beam.charge; rtol=1e-6)
+
+function _warn_other_beam(cavities, beam, default::Bool)
+    name, elem = first(cavities)
+    names = join(first.(cavities[1:min(end, 3)]), ", ") * (length(cavities) > 3 ? ", …" : "")
+    energy = iszero(elem.energy) ? "energy 0, which switches it off," : "energy $(elem.energy) eV"
+    @warn "write_pals: $(length(cavities)) $(length(cavities) == 1 ? "cavity" : "cavities") ($names) " *
+          "will not come back as set. '$name' has $energy and charge $(elem.charge); read from the " *
+          "file it has those of the beam, $(beam.energy) eV and $(beam.charge)." *
+          (default ? " No `beam` was given, so the file is for a 1 GeV electron." : "")
 end
 
 function _pals_element_definition(elem::RFCavity)
