@@ -112,6 +112,10 @@ alignment, radiation, or advanced-element field.
 PALS has one phase for a cavity. `RFCavity` has two, `lag` and `philag`; the writer adds them up
 and the reader returns the sum as `lag`, which is the same cavity.
 
+The file describes one beam. Without `beam` that is a 1 GeV electron. `read_pals` gives every
+cavity the energy and charge of the beam in the file, so `write_pals` warns if a cavity has
+others.
+
 ## MAD-X
 
 ### Reading MAD-X

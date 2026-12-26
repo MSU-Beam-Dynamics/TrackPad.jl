@@ -304,11 +304,36 @@ end
             @test linepass(restored, r, beam) ≈ linepass(Lattice([cavity]), r, beam) atol = 1e-12
         end
     end
-    still(philag) = Lattice([RFCavity(0.1, 1.0e6, 0.0; philag=philag, energy=1.0e9)])
+    still(philag) = Lattice([RFCavity(0.1, 1.0e6, 0.0; philag=philag, energy=1.0e9, charge=-1.0)])
     mktempdir() do dir
         @test_throws ArgumentError write_pals(joinpath(dir, "a.yaml"), still(0.7); beam=Beam(1.0e9))
         write_pals(joinpath(dir, "b.yaml"), still(0.0); beam=Beam(1.0e9))
         @test isfile(joinpath(dir, "b.yaml"))
+    end
+end
+
+@testset "write_pals warns about cavities of another beam" begin
+    beam = Beam(1.0e8)
+    rf(; energy=beam.energy, charge=beam.charge, volt=1.0e6, name=:RF) =
+        RFCavity(0.1, volt, 5.0e8; energy=energy, charge=charge, name=name)
+    crab(energy) = CrabCavity(0.1; volt=1.0e6, freq=4.0e8, energy=energy, charge=beam.charge)
+    mktempdir() do dir
+        path = joinpath(dir, "cavities.yaml")
+        save(elements...; kw...) = write_pals(path, Lattice(AbstractElement[elements...]); kw...)
+        @test_logs save(rf(), crab(beam.energy), Drift(1.0); beam=beam)
+        @test_logs save(Drift(1.0))
+        @test_logs save(rf(energy=0.0, volt=0.0); beam=beam)          # it does nothing either way
+        @test_logs (:warn, r"1 cavity \(RF\).*1\.0e8 eV.*No `beam` was given") save(rf())
+        @test_logs (:warn, r"energy 1\.0e9 eV.*1\.0e8 eV") save(rf(energy=1.0e9); beam=beam)
+        @test_logs (:warn, r"charge 1\.0;.* -1\.0\.") save(rf(charge=1.0); beam=beam)
+        @test_logs (:warn, r"energy 0, which switches it off") save(rf(energy=0.0); beam=beam)
+        @test_logs (:warn, r"CRABCAVITY") save(crab(1.0e9); beam=beam)
+        # one warning for all of them, and the file is written
+        rm(path)
+        @test_logs (:warn, r"5 cavities \(RF, RF__2, RF__3, …\)") save(
+            (rf(energy=1.0e9) for _ in 1:5)..., rf(name=:fits); beam=beam)
+        restored, _ = read_pals(path)
+        @test all(cavity -> cavity.energy == beam.energy, restored.elements)
     end
 end
 
