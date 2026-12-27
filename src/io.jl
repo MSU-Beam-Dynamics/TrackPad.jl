@@ -636,7 +636,7 @@ function _pals_build_element(name::String, d::Dict;
         return _integrated_multipole(name, len, [integrated("Kn", n) for n in 0:top],
                                      [integrated("Ks", n) for n in 0:top]; strict=strict)
     elseif k == "BEAMBEAM"
-        # Thin strong-beam kick. `amplitude = N r0_w q_w q_s / γ_w` is built from
+        # Thin strong-beam kick. The amplitude (see `beambeam_amplitude`) is built from
         # the strong-beam particle count and charge in the file and the weak
         # (reference) beam of the lattice; the strong charge defaults to the
         # weak-beam charge (same-species collider).
@@ -645,7 +645,7 @@ function _pals_build_element(name::String, d::Dict;
         npart = Float64(get(bbp, "N_particle", 0.0))
         qs = Float64(get(bbp, "charge", beam_charge))
         gamma_w = Float64(beam_energy) / Float64(beam_mass)   # beam_energy is total
-        amplitude = npart * classical_radius(beam_mass, beam_charge) * Float64(beam_charge) * qs / gamma_w
+        amplitude = _beambeam_amplitude(Float64(beam_mass), Float64(beam_charge), gamma_w, npart, qs)
         return StrongThinGaussianBeam(amplitude, sx, sy; name=Symbol(name),
                                       xoffset=Float64(get(bbp, "x_offset", 0.0)),
                                       yoffset=Float64(get(bbp, "y_offset", 0.0)))

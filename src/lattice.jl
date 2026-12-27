@@ -72,7 +72,8 @@ in eV — what MAD-X `ENERGY`, PALS `E_tot_ref` and most lattice files mean.
 For low-energy machines, where the kinetic energy or the momentum is the
 natural number, use the keyword forms: `kinetic` is `K0 = E0 − m0c²` and `pc`
 is `P0c`, both in eV. `mass` is the rest-mass energy `m0c²` in eV; `charge` is
-signed in units of `e`.
+signed in units of `e`. For an ion both energy and mass are those of the whole ion, not
+per nucleon.
 
 `anomaly` is the anomalous magnetic moment `a = (g-2)/2` (often `G` for hadrons), which
 only spin tracking uses. The default is the value of the electron, muon, proton, deuteron,
@@ -145,12 +146,16 @@ classical_radius(beam::Beam) = classical_radius(beam.mass, beam.charge)
 """
     beambeam_amplitude(weak::Beam, num_particle, strong_charge) -> amplitude
 
-`amplitude = N r0_w q_w q_s / γ_w` for [`StrongThinGaussianBeam`](@ref): the kick
-felt by the weak (tracked) beam `weak` from `num_particle` strong-beam
+`amplitude = N e²/(4π ε0 m_w c²) q_w q_s / γ_w` for [`StrongThinGaussianBeam`](@ref): the
+kick felt by the weak (tracked) beam `weak` from `num_particle` strong-beam
 particles of charge `strong_charge` (units of `e`). Positive for like charges.
+
+In terms of [`classical_radius`](@ref), which contains `q_w²`, this is
+`N classical_radius(weak) q_s / (q_w γ_w)`. For ions `num_particle` counts nuclei, and the
+mass and energy of `weak` are those of the whole nucleus.
 """
 function beambeam_amplitude(weak::Beam, num_particle::Real, strong_charge::Real)
-    return num_particle * classical_radius(weak) * weak.charge * strong_charge / weak.gamma
+    return _beambeam_amplitude(weak.mass, weak.charge, weak.gamma, num_particle, strong_charge)
 end
 
 """
