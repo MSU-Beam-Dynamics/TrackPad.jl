@@ -146,10 +146,10 @@ Thin longitudinal drift that applies one turn of phase slip for a ring whose
 transverse lattice is not tracked. `alphac` is the momentum compaction
 `(1/C) dC/dδP` and `rf` the RF element (`RFCavity`, `AccelCavity`, `CrabCavity`)
 whose frequency `f` and harmonic number `h` fix the circumference
-`C = h c/f`. The map leaves the transverse coordinates and `δE` unchanged and
-shifts `z` by
+`C = h β0 c/f`: the RF makes `h` periods in the time of one turn. The map leaves
+the transverse coordinates and `δE` unchanged and shifts `z` by
 
-    Δz = −C η δE / β0²,   η = alphac − 1/γ0²,
+    Δz = −C η δE / β0² = −h c η δE / (β0 f),   η = alphac − 1/γ0²,
 
 which is the path-length change of the off-momentum closed orbit expressed in
 the stored coordinates `z = s/β0 − ct`, `δE = (E − E0)/(P0 c)` (the second
