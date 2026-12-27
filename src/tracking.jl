@@ -2631,11 +2631,11 @@ function pass!(elem::LongitudinalRFMap{T,E}, r::SVector{6,S}, beti::T=one(T)) wh
     beta = inv(beti)
     eta = elem.alphac - (one(T) - beta * beta)          # slip factor η = αc − 1/γ0²
     # One-turn slip in the stored coordinates. With z = s/β0 − ct the closed
-    # orbit at relative momentum δP arrives with Δz = −(C/β0) η δP per turn
-    # (C = hλ_rf = 2πh/k), and δP = δE/β0 to first order, hence the β0⁻²:
-    # Δz = −C η δE / β0². Verified against the path length of the off-momentum
-    # closed orbit and against ∮D/ρ ds on a β0 = 0.875 proton ring.
-    z_new = r[5] - (T(2pi) * h * eta * beti * beti / k) * r[6]
+    # orbit at relative momentum δP arrives with Δz = −(C/β0) η δP per turn,
+    # and δP = δE/β0 to first order: Δz = −C η δE / β0². The RF makes h periods
+    # in the revolution time C/(β0 c), so C = h β0 c/f = 2π h β0/k, which takes
+    # one β0 back.
+    z_new = r[5] - (T(2pi) * h * eta * beti / k) * r[6]
     return SVector(r[1], r[2], r[3], r[4], z_new, r[6])
 end
 

@@ -30,6 +30,11 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- **`LongitudinalRFMap` slipped too much for `β0 < 1`**, by `1/β0`: 14 % for 1 GeV protons and
+  4.9 times for 20 MeV protons. It took the circumference as `h c/f` where the RF of a
+  synchronous particle has `C = h β0 c/f`. The slip is now `−h c η δE/(β0 f)`, as it was before
+  0.2.0. Ultrarelativistic rings are not affected. Check any `f` that was set to `h c/C`: the
+  synchronous one is `h β0 c/C`.
 - `write_pals` warns if the energy or charge of a cavity is not that of the beam in the file.
   They are read back as those of the beam, which is a 1 GeV electron if `beam` was left out.
 - **`read_madx` ignored attributes without a warning.** Now read: `K1`, `K2`, `E1`, `E2` of an
@@ -167,7 +172,9 @@ for anyone who used the repository directly.
   sampling keywords; the wrapper only re-packaged those arrays at the full
   cost of `periodic_twiss`. Replace `periodic_dispersion(lat, beam; kw...).dx`
   by `periodic_twiss(lat, beam; kw...).dx`.
-- **`LongitudinalRFMap` slip corrected to `Δz = −C η δE / β0²`** (was `/β0`):
+- **`LongitudinalRFMap` slip corrected to `Δz = −C η δE / β0²`** (was `/β0`)
+  [this change was wrong, as `C` was not taken from the synchronous frequency; undone in the next
+  version]:
   the stored `z = s/β0 − ct` needs a second `1/β0` on top of the `δE → δP`
   conversion. Ultrarelativistic rings are unaffected; a `β0 = 0.875` proton
   ring was slipping 12.5 % too little. The corrected map matches the path

@@ -212,33 +212,47 @@ end
     input = SVector(0.0, 0.0, 0.0, 0.0, 1.0e-3, delta_e)
     output = pass!(elem, input, inv(beam.beta))
     eta = elem.alphac - (1 - beam.beta^2)
-    # Δz = −C η δP / β0 with C = 2πh/k and δP = δE/β0  ⇒  −C η δE / β0²
-    expected_z = input[5] - (2π * rf.h * eta / (rf.k * beam.beta^2)) * delta_e
+    # Δz = −C η δP / β0 with C = h β0 c/f and δP = δE/β0
+    circumference = rf.h * beam.beta * TrackPad.C_LIGHT / rf.freq
+    expected_z = input[5] - circumference * eta / beam.beta^2 * delta_e
     @test output[5] ≈ expected_z atol=1.0e-15
     @test output[5] < input[5]
 
-    # The slip map must reproduce a real ring's one-turn slip at finite β0:
-    # compare against the off-momentum closed orbit of a dispersive proton ring
-    # whose αc is taken from the dispersion integral ∮D/ρ ds.
-    pbeam = Beam(kinetic=1.0e9, mass=M_PROTON, charge=1.0)
+    # The map must reproduce the slip and the synchrotron tune of a tracked ring at any β0,
+    # below transition and above. αc is taken from the dispersion integral ∮D/ρ ds.
     ring = Lattice(vcat([AbstractElement[
         Quadrupole(0.5, 0.9), Drift(0.6), SBend(1.2, 2π/40; num_int_steps=10), Drift(0.6),
         Quadrupole(0.5, -0.9), Drift(0.6), SBend(1.2, 2π/40; num_int_steps=10), Drift(0.6),
     ] for _ in 1:20]...); periodic=true)
     C0 = total_length(ring)
-    disp = periodic_twiss(ring, pbeam; max_step=0.02)
+    protons = Beam(kinetic=1.0e9, mass=M_PROTON, charge=1.0)
+    disp = periodic_twiss(ring, protons; max_step=0.02)
     fine = refine_lattice(ring; sample_integrator_steps=false, max_step=0.02)
     I1 = sum(0.5 * (disp.dx[i] + disp.dx[i+1]) * el.angle for (i, el) in enumerate(fine.elements) if el isa SBend)
     αc = I1 / C0
-    δP = 1.0e-5
-    δE = deltae_from_deltap(δP, pbeam.beta)
-    co = find_closed_orbit_4d(ring, pbeam; dp=δP)
-    Δz_ring = linepass(ring, SVector(co[1], co[2], co[3], co[4], 0.0, δE), pbeam)[5]
-    frf = 100 * TrackPad.C_LIGHT / C0                        # h = 100 fits the ring
-    slip = LongitudinalRFMap(αc, RFCavity(0.0, 1.0e6, frf; h=100.0, energy=pbeam.energy, charge=pbeam.charge))
-    Δz_map = pass!(slip, SVector(0.0, 0.0, 0.0, 0.0, 0.0, δE), inv(pbeam.beta))[5]
-    @test Δz_map ≈ Δz_ring rtol=2e-4     # second order in δ and the ∮ quadrature
-    @test !isapprox(Δz_map, Δz_ring * pbeam.beta; rtol=1e-2)   # the old β0⁻¹ form is 12.5% off
+    for ring_beam in (Beam(kinetic=20.0e6, mass=M_PROTON, charge=1.0), protons, Beam(3.0e9))
+        beti = inv(ring_beam.beta)
+        h = 100.0
+        revolution = C0 / (ring_beam.beta * TrackPad.C_LIGHT)           # s
+        above = αc > 1 / ring_beam.gamma^2
+        volt = ring_beam.charge * 1.0e-5 * p0c(ring_beam) * ring_beam.beta^2
+        rf = RFCavity(0.0, volt, h / revolution; h=h, philag=(above ? 0.0 : π),
+                      energy=ring_beam.energy, charge=ring_beam.charge)
+        slip = LongitudinalRFMap(αc, rf)
+
+        δP = 1.0e-5
+        δE = deltae_from_deltap(δP, ring_beam.beta)
+        co = find_closed_orbit_4d(ring, ring_beam; dp=δP)
+        Δz_ring = linepass(ring, SVector(co[1], co[2], co[3], co[4], 0.0, δE), ring_beam)[5]
+        Δz_map = pass!(slip, SVector(0.0, 0.0, 0.0, 0.0, 0.0, δE), beti)[5]
+        @test Δz_map ≈ Δz_ring rtol=2e-4     # second order in δ and the ∮ quadrature
+
+        tune(M) = minimum(abs, angle.(eigvals(M))) / 2π
+        tracked = tune(transfer_map(Lattice([ring.elements; rf]), ring_beam; h=1.0e-6))
+        mapped = tune(transfer_map(Lattice([slip, rf]), ring_beam; h=1.0e-6)[5:6, 5:6])
+        @test tracked > 1.0e-3
+        @test mapped ≈ tracked rtol=1e-4
+    end
 end
 
 @testset "Finite-beta canonical maps" begin

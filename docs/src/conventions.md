@@ -705,20 +705,21 @@ PALS/MAD-X phase values expressed in cycles are converted as
 transition, the stable no-acceleration MAD-X setting remains `LAG=0.5` because
 the signed reference charge is included in the kick.
 
-For `LongitudinalRFMap`, with ``k=2\pi f/c``, circumference ``C=2\pi h/k`` and
+`LongitudinalRFMap` takes the circumference from the RF, which makes ``h`` periods in the time
+``C/\beta_0c`` of one turn: ``C=h\beta_0c/f=2\pi h\beta_0/k`` with ``k=2\pi f/c``. With
 ``\eta=\alpha_c-1/\gamma_0^2``, the first-order slip in the stored coordinates is
 
 ```math
-z^+=z^--\frac{2\pi h\eta}{\beta_0^2 k}\,\delta_E
-     =z^--\frac{C\eta}{\beta_0^2}\,\delta_E.
+z^+=z^--\frac{C\eta}{\beta_0^2}\,\delta_E
+     =z^--\frac{2\pi h\eta}{\beta_0 k}\,\delta_E.
 ```
 
 Relative to the momentum-coordinate formula ``\Delta(ct)=C\eta\,\delta_P``
 this carries two factors of ``1/\beta_0``: one because ``z=s/\beta_0-ct``
 measures path length in units of ``\beta_0 c\,t``, and one because
-``\delta_E=\beta_0\delta_P`` at the reference particle. The formula is
-verified in the tests against the path length of the tracked off-momentum
-closed orbit of a ``\beta_0=0.875`` proton ring.
+``\delta_E=\beta_0\delta_P`` at the reference particle. The tests compare the slip with
+the tracked off-momentum closed orbit of a ring, and the synchrotron tune with that of the
+tracked ring, for protons of 20 MeV (``\beta_0=0.20``) and 1 GeV and electrons of 3 GeV.
 
 ## [Loss Convention](@id loss_convention)
 
