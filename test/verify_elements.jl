@@ -123,6 +123,18 @@ end
         @test SBend(0.9, 0.15; max_order = 2).max_order == 2  # user value kept
         @test ExactSBend(0.9, 0.15; polynom_b = [0.0, 0.0, 0.0, 0.7]).max_order == 3
         @test SBendSC(1.0, 0.2; polynom_b = [0.0, 0.3, 0.0, 0.0]).max_order == 1
+        # and from the skew ones, which JuTrack does not
+        for bend in (SBend, RBend, ExactSBend, SBendSC)
+            @test bend(0.9, 0.15; polynom_a = [0.1, 0.0, 0.0, 0.0]).max_order == 0
+            @test bend(0.9, 0.15; polynom_a = [0.0, 1.0, 0.0, 0.0], polynom_b = [0.0, 0.0, 0.5, 0.0]).max_order == 2
+            for (n, strength) in ((1, 1.0), (2, 50.0), (3, 5.0e4))
+                skew = [k == n ? strength : 0.0 for k in 0:3]
+                r = SVector(1.0e-3, 0.0, 5.0e-4, 0.0, 0.0, 0.0)
+                automatic = pass!(bend(0.9, 0.15; polynom_a = skew), r)
+                @test automatic == pass!(bend(0.9, 0.15; polynom_a = skew, max_order = n), r)
+                @test abs(automatic[4] - pass!(bend(0.9, 0.15), r)[4]) > 1.0e-6
+            end
+        end
         # Combined-function bends are the one place TrackPad deliberately leaves
         # JuTrack (and AT): both apply a *straight* multipole kick inside the
         # bent frame, whose combined-function body field is not Maxwellian at

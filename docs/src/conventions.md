@@ -894,7 +894,8 @@ do not run JuTrack: its side of every comparison is frozen in
 Behaviours that follow JuTrack and are worth knowing:
 
 - `SBend`, `RBend`, `ExactSBend`, `ERBend` and `SBendSC` raise their kick
-  expansion order automatically when `polynom_b` carries higher multipoles.
+  expansion order automatically when `polynom_b` carries higher multipoles. TrackPad does so
+  for `polynom_a` too, where JuTrack ignores a skew multipole beyond `MaxOrder`.
 - The Forest (13.29) multipole fringe correction is applied by `Quadrupole`,
   `Sextupole`, `Octupole` and the bends when their fringe flags are nonzero;
   `ThinMultipole` fringe flags are inert.

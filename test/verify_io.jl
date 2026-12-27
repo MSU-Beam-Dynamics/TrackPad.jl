@@ -692,6 +692,20 @@ end
     end
 end
 
+@testset "PALS bends keep both fringe integrals" begin
+    beam = Beam(3e9)
+    for fint1 in (0.0, 0.5), fint2 in (0.0, 0.3, 0.5)
+        bend = SBend(1.0, 0.15, 0.1, 0.1; fint1=fint1, fint2=fint2, gap=0.04)
+        path = tempname() * ".yaml"
+        write_pals(path, Lattice([bend]); beam=beam)
+        restored = only(read_pals(path)[1].elements)
+        rm(path; force=true)
+        @test (restored.fint1, restored.fint2, restored.gap) == (fint1, fint2, 0.04)
+        r = SVector(1e-3, 0.0, 2e-3, 0.0, 0.0, 0.0)
+        @test pass!(restored, r) ≈ pass!(bend, r) atol = 1e-15
+    end
+end
+
 @testset "PALS bends keep their sextupole and octupole" begin
     beam = Beam(3e9)
     bend = SBend(1.0, 0.1, 0.02, 0.03; polynom_b=[0.0, 0.3, 2.5, 10.0], polynom_a=[0.0, 0.1, -1.5, 5.0], max_order=3)

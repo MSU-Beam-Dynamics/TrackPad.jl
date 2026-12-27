@@ -324,7 +324,8 @@ elliptical boundary are flagged as lost at that element (coordinates are
 kept). GPU encoding still rejects nonzero aperture settings.
 
 The bends raise their multipole kick order automatically when higher
-multipoles appear in `polynom_b`, and `Quadrupole`, `Sextupole`, `Octupole`,
+multipoles appear in `polynom_a` or `polynom_b`. The other magnets use the
+coefficients up to `max_order` only. `Quadrupole`, `Sextupole`, `Octupole`,
 and the bends apply the Forest (13.29) entrance/exit fringe correction when
 their fringe flags are set. `ThinMultipole` fringe flags are accepted but
 inert, mirroring JuTrack. Wiggler harmonics use complete six-value blocks;
