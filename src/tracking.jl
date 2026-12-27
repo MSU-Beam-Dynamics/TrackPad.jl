@@ -2835,7 +2835,7 @@ end
     pass!(elem::StrongThinGaussianBeam, r, beti)
 
 Thin strong-beam kick: `Δp = amplitude * gaussian_beam_field(x - xoffset, y - yoffset,
-rmssizex, rmssizey)`. `amplitude = N r0 q_w q_s / γ_w` (see
+rmssizex, rmssizey)`. `amplitude = N e²/(4π ε0 m_w c²) q_w q_s / γ_w` (see
 [`beambeam_amplitude`](@ref)); positive for like charges, giving a defocusing
 kick. `zloc` is descriptive metadata of the strong slice and does not enter the
 thin kick; use [`StrongGaussianBeam`](@ref) for the synchro-beam mapping.

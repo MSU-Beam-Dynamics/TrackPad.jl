@@ -206,11 +206,64 @@ end
     N = 1.0e11
     # Electron weak beam colliding with N positrons: opposite charges, focusing.
     a = beambeam_amplitude(bb_beam, N, +1.0)
-    @test a ≈ N * classical_radius(bb_beam) * (-1.0) * (+1.0) / bb_beam.gamma
+    @test a ≈ -N * classical_radius(bb_beam) / bb_beam.gamma
     @test a < 0
     # Magnitude check against the textbook numbers: r_e = 2.818e-15 m and
     # γ = E/mc² = 3e9/0.511e6 = 5870.9 for a 3 GeV (total energy) electron.
     @test abs(a) ≈ N * 2.8179403e-15 / 5870.9 rtol=1e-4
+end
+
+# Lorentz force on a particle at the offset `x` that meets a round Gaussian bunch of `N` particles
+# head-on, in SI units: E = λ/(2π ε0 x) (1 - exp(-x²/2σ²)) and cB = β_s E, both pushing outward for
+# like charges. Returns Δpx/P0.
+function bunch_reference(weak::Beam, N, strong::Beam, sigma, x; length=0.01, steps=4000)
+    e, eps0, c = 1.602176634e-19, 8.8541878128e-12, 299792458.0
+    closing = (weak.beta + strong.beta) * c
+    duration = 16 * length / closing
+    push = 0.0
+    for i in 1:steps
+        s = closing * duration * ((i - 0.5) / steps - 0.5)
+        density = N * strong.charge * e * exp(-s^2 / 2length^2) / (sqrt(2pi) * length)
+        field = density / (2pi * eps0 * x) * (1 - exp(-x^2 / 2sigma^2))
+        push += weak.charge * e * field * (1 + weak.beta * strong.beta) * duration / steps
+    end
+    return push / (weak.gamma * weak.beta * weak.mass * e / c)
+end
+
+@testset "Ions against the Lorentz force" begin
+    u = 931.49410242e6
+    nucleus(Z, atom) = (mass=atom * u - Z * M_ELECTRON, charge=float(Z))
+    ion(gamma; mass, charge) = Beam(gamma * mass; mass=mass, charge=charge)
+    gold, lead = nucleus(79, 196.966570), nucleus(82, 207.976652)
+    helion = (mass=2808.39160743e6, charge=2.0)
+    proton = (mass=M_PROTON, charge=1.0)
+    electron = Beam(10.0e9)
+    for (weak, N, strong, sigma) in (
+            (ion(107.4; gold...), 1.8e9, ion(107.4; gold...), 1.4e-4),        # RHIC
+            (ion(2880.0; lead...), 2.1e8, ion(2880.0; lead...), 1.7e-5),      # LHC
+            (ion(118.0; gold...), 1.7e11, electron, 1.0e-4),                  # EIC, both ways
+            (electron, 5.0e8, ion(118.0; gold...), 1.0e-4),
+            (ion(146.0; helion...), 1.7e11, electron, 1.0e-4),
+            (ion(107.4; proton...), 1.8e9, ion(107.4; gold...), 1.4e-4),
+            (ion(7461.0; proton...), 1.15e11, ion(7461.0; proton...), 1.7e-5))
+        x = 0.7sigma
+        r = SVector(x, 0.0, 0.0, 0.0, 0.0, 0.0)
+        field = bunch_reference(weak, N, strong, sigma, x)
+        thin = StrongThinGaussianBeam(beambeam_amplitude(weak, N, strong.charge), sigma, sigma)
+        sliced = StrongGaussianBeam(strong.charge, strong.mass, 1.0, round(Int, N), strong.energy,
+                                    (sigma, sigma); weak_beam=weak)
+        # the elements take both speeds as that of light: 1/2γ², 4e-5 for the slowest
+        @test pass!(thin, r, 1 / weak.beta)[2] ≈ field rtol = 1e-4
+        @test pass!(sliced, r, 1 / weak.beta)[2] ≈ field rtol = 1e-4
+        @test sign(field) == sign(weak.charge * strong.charge)
+    end
+    # the beam-beam parameter of gold in RHIC, N Z² r_p/(4π A ε_n)
+    weak = ion(107.4; gold...)
+    N, emittance, betastar = 1.0e9, 2.5e-6, 0.7
+    sigma2 = betastar * emittance / (weak.beta * weak.gamma)
+    xi = betastar * beambeam_amplitude(weak, N, 79) / (4pi * sigma2)
+    @test xi ≈ N * 79^2 * classical_radius(M_PROTON, 1) / (4pi * emittance) * M_PROTON / gold.mass rtol = 1e-4
+    @test 1.0e-3 < xi < 2.0e-3
 end
 
 @testset "StrongThinGaussianBeam kick" begin
@@ -248,7 +301,7 @@ end
     # Coupling from the weak beam.
     sgb1 = StrongGaussianBeam(strong.charge, strong.mass, 1.0, Int(N), strong.energy, (2.0e-4, 1.0e-4);
                               weak_beam=bb_beam, nzslice=1)
-    @test sgb1.kick_scale ≈ classical_radius(bb_beam) * bb_beam.charge * strong.charge / bb_beam.gamma
+    @test sgb1.kick_scale ≈ beambeam_amplitude(bb_beam, 1, strong.charge)
     @test sgb1.zslice_npar == [N]
     @test_throws ArgumentError StrongGaussianBeam(1.0, M_ELECTRON, 1.0, 10, 3.0e9, (1e-4, 1e-4))
     @test_throws ArgumentError StrongGaussianBeam(1.0, M_ELECTRON, 1.0, 10, 3.0e9, (1e-4, 1e-4);
@@ -375,6 +428,37 @@ end
     @test bb.amplitude ≈ beambeam_amplitude(beam, 1.0e11, 1.0) rtol=1e-12
     @test bb.amplitude < 0                      # e⁻ on e⁺: focusing
     @test abs(bb.amplitude) < 1e-6              # not the raw particle count
+
+    # gold nuclei against each other; the strong charge defaults to that of the beam
+    path = tempname() * ".yaml"
+    write(path, """
+    PALS:
+      facility:
+        - beginning:
+            kind: BeginningEle
+            ReferenceP:
+              species_ref: custom
+              mass_ref: 183432743000.0
+              charge_ref: 79.0
+              pc_ref: 1.97e13
+        - bb:
+            kind: BeamBeam
+            BeamBeamP:
+              sigma_x: 2.0e-4
+              sigma_y: 1.0e-4
+              N_particle: 1.0e9
+        - line:
+            kind: BeamLine
+            line:
+              - beginning
+              - bb
+    """)
+    lat, beam = read_pals(path)
+    rm(path; force=true)
+    @test beam.charge == 79
+    amplitude = only(e for e in lat.elements if e isa StrongThinGaussianBeam).amplitude
+    @test amplitude == beambeam_amplitude(beam, 1.0e9, 79)
+    @test amplitude ≈ 1.0e9 * 79^2 * 1.439964547e-9 / beam.mass / beam.gamma
 end
 
 @testset "Float32 field stays in Float32 and matches Float64" begin

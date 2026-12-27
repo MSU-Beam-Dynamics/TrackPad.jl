@@ -348,12 +348,14 @@ the whole charge. The coupling `A` (`amplitude` for the thin element,
 `kick_scale × zslice_npar[i]` per slice for the sliced one) is
 
 ```math
-A = N\, r_{0,w}\, q_w q_s / γ_w
+A = N\,\frac{e^2}{4πε_0\,m_wc^2}\,\frac{q_w q_s}{γ_w} = \frac{N\, r_{0,w}\, q_s}{q_w γ_w}
 ```
 
-with `N` strong particles, and the classical radius `r_{0,w}`, charge `q_w` and
-Lorentz factor `γ_w` of the *weak* (tracked) beam; `beambeam_amplitude(beam, N,
-q_s)` builds it. Positive `A` (like charges) defocuses; the linear beam-beam
+with `N` strong particles, and the mass `m_w`, charge `q_w` and Lorentz factor
+`γ_w` of the *weak* (tracked) beam; `beambeam_amplitude(beam, N, q_s)` builds
+it. The classical radius ``r_{0,w}=q_w^2e^2/4πε_0m_wc^2`` already contains the mass and the
+square of the charge. For ions, `N` counts nuclei, and the energy and mass of the `Beam`
+are those of the whole nucleus, not per nucleon. Positive `A` (like charges) defocuses; the linear beam-beam
 parameter is `ξ = β* A / (4π σ²)`. `StrongGaussianBeam` adds Hirata's
 synchro-beam mapping: slice `i` meets a weak particle of coordinate `z` at
 `s* = (z - zslice_center[i])/2` from the IP (both `z` and `zslice_center`

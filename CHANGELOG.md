@@ -30,6 +30,11 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- **The beam-beam kick on ions was too strong by the square of their charge**, 6241 times for
+  gold: `beambeam_amplitude`, `StrongGaussianBeam(...; weak_beam)` and PALS `BeamBeam` multiplied
+  the classical radius, which contains `q_w²`, by `q_w q_s`. Tracked particles of charge ±1 were
+  right, also against ions. If you compute `amplitude` or `kick_scale` yourself from the formula
+  in the manual, divide by `q_w²`.
 - **Skew multipoles of a bend were ignored** unless `max_order` was given: `SBend`, `RBend`,
   `ExactSBend` and `SBendSC` raised the order of the kick for `polynom_b` only, on the CPU and the
   GPU. `polynom_a` now counts too, and so do multipoles that a `timed` bend gets after it was built.

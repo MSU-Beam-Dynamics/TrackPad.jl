@@ -58,9 +58,14 @@ const CLASSICAL_RADIUS_EV_M = 1.439964547e-9
     classical_radius(mass_ev, charge) -> r0 [m]
 
 Classical radius `q^2 e^2 / (4 π ε0 m c^2)` for rest-mass energy `mass_ev` in eV
-and charge `charge` in units of `e` (2.818e-15 m for the electron).
+and charge `charge` in units of `e` (2.818e-15 m for the electron). The square of the
+charge is in it: 6241 for a gold nucleus.
 """
 classical_radius(mass_ev::Real, charge::Real) = charge^2 * CLASSICAL_RADIUS_EV_M / mass_ev
+
+# N e²/(4π ε0 m_w c²) q_w q_s / γ_w. Not N `classical_radius` q_w q_s / γ_w, which has q_w³.
+_beambeam_amplitude(mass_w, q_w, gamma_w, num_particle, q_s) =
+    num_particle * (CLASSICAL_RADIUS_EV_M / mass_w) * q_w * q_s / gamma_w
 
 """
     StrongThinGaussianBeam{T, N}
@@ -74,9 +79,9 @@ field; closed round-beam form when `rmssizex == rmssizey`).
 with `(Ex, Ey) = gaussian_beam_field(...)`, normalized so that the linear kick
 is `Δpx ≈ amplitude * x / rmssizex^2` for a round beam. Physically
 
-    amplitude = N * r0_w * q_w * q_s / γ_w
+    amplitude = N * e²/(4π ε0 m_w c²) * q_w * q_s / γ_w
 
-for `N` strong-beam particles, the classical radius `r0_w` and Lorentz factor
+for `N` strong-beam particles, the mass `m_w` and Lorentz factor
 `γ_w` of the *weak* (tracked) beam, and the signed charges `q_w`, `q_s`;
 use [`beambeam_amplitude`](@ref) to build it from a `Beam`. Positive
 `amplitude` (like charges) defocuses. The linear beam-beam parameter is
@@ -117,10 +122,11 @@ strong particles in each slice (absolute counts, default `num_particle/nzslice`)
 `zslice_center` their longitudinal positions (positive toward the head of the
 strong bunch), `xoffsets`/`yoffsets` per-slice transverse offsets.
 
-`kick_scale = r0_w * q_w * q_s / γ_w` couples the strong beam to the weak
+`kick_scale = e²/(4π ε0 m_w c²) * q_w * q_s / γ_w` couples the strong beam to the weak
 (tracked) beam: the slice kick is `kick_scale * zslice_npar[i] *
 gaussian_beam_field(...)`. Pass `weak_beam = Beam(...)` to the constructor to
-compute it, or give `kick_scale` directly. See `pass!(::StrongGaussianBeam, ...)`
+compute it, or give `kick_scale` directly. For ions, `charge` is that of the nucleus and
+`num_particle` counts nuclei; `atomnum` is not used. See `pass!(::StrongGaussianBeam, ...)`
 for the mapping.
 """
 struct StrongGaussianBeam{T, N, V<:AbstractVector{T}} <: AbstractElement
@@ -152,9 +158,8 @@ function StrongGaussianBeam(charge, mass, atomnum, num_particle::Int, total_ener
     if kick_scale === nothing
         weak_beam === nothing && throw(ArgumentError(
             "StrongGaussianBeam needs the weak-beam coupling: pass `weak_beam = Beam(...)` " *
-            "or `kick_scale = r0_weak * q_weak * q_strong / gamma_weak`"))
-        kick_scale = classical_radius(weak_beam.mass, weak_beam.charge) *
-                     weak_beam.charge * charge / weak_beam.gamma
+            "or `kick_scale = beambeam_amplitude(weak_beam, 1, charge)`"))
+        kick_scale = _beambeam_amplitude(weak_beam.mass, weak_beam.charge, weak_beam.gamma, 1, charge)
     end
     mom2 = max(T(total_energy)^2 - T(mass)^2, zero(T))
     momentum = sqrt(mom2)
