@@ -63,4 +63,17 @@ const R0_TD = @SVector [1e-3, 2e-4, 5e-4, -1e-4, 0.0, 0.0]
     r_jt = SVector{6,Float64}(jutrack_reference("time/three_turns")...)
     @test isapprox(r_ring, r_manual; atol=1e-12)
     @test isapprox(r_ring, r_jt; atol=1e-15)
+
+    # A multipole that a bend gets only with time is not lost
+    beam3 = Beam(3.0e9)
+    r = SVector(1.0e-3, 0.0, 5.0e-4, 0.0, 0.0, 0.0)
+    for bend in (SBend, ExactSBend, SBendSC), field in (:polynom_a, :polynom_b)
+        ramp = timed(bend(1.0, 0.1); field => ctx -> SVector(0.0, 0.1 * ctx.turn, 0.0, 0.0))
+        fixed(k) = bend(1.0, 0.1; field => [0.0, k, 0.0, 0.0])
+        for turn in (0, 10)
+            @test linepass(Lattice([ramp]), r, beam3; turn=turn) ==
+                  linepass(Lattice([fixed(0.1 * turn)]), r, beam3)
+        end
+        @test linepass(Lattice([ramp]), r, beam3; turn=10) != linepass(Lattice([ramp]), r, beam3; turn=0)
+    end
 end

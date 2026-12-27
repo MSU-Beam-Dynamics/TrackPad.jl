@@ -182,7 +182,14 @@ function materialize(elem::TimeVaryingElement{E}, t) where {E<:AbstractElement}
         raw = hasproperty(updates, name) ? teval(getproperty(updates, name), ctx) : getfield(base, i)
         convert(fieldtype(E, i), raw)
     end, fieldcount(E))
-    return E(vals...)
+    return _raise_bend_order(E(vals...))
+end
+
+# A bend may get a multipole at time `t` that it did not have when it was built.
+_raise_bend_order(elem::AbstractElement) = elem
+function _raise_bend_order(elem::Union{SBend,ExactSBend,SBendSC})
+    order = _bend_max_order(elem.max_order, elem.polynom_a, elem.polynom_b)
+    return order == elem.max_order ? elem : _replace_element_fields(elem, (max_order=order,))
 end
 
 materialize(elem::AbstractElement, _t) = elem

@@ -30,6 +30,10 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- **Skew multipoles of a bend were ignored** unless `max_order` was given: `SBend`, `RBend`,
+  `ExactSBend` and `SBendSC` raised the order of the kick for `polynom_b` only, on the CPU and the
+  GPU. `polynom_a` now counts too, and so do multipoles that a `timed` bend gets after it was built.
+  Lattices read from MAD-X and PALS files were not affected.
 - **`write_pals` lost `fint2 = 0` of a bend with `fint1 ≠ 0`**: it left the zero out, and a missing
   exit value is read as that of the entrance.
 - **`LongitudinalRFMap` slipped too much for `β0 < 1`**, by `1/β0`: 14 % for 1 GeV protons and
