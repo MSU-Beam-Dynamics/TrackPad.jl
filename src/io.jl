@@ -1628,7 +1628,8 @@ function _pals_element_definition(elem::SBend)
     !iszero(elem.e1) && (bend["e1"] = Float64(elem.e1))
     !iszero(elem.e2) && (bend["e2"] = Float64(elem.e2))
     !iszero(elem.fint1) && (bend["edge1_int"] = Float64(elem.fint1))
-    !iszero(elem.fint2) && (bend["edge2_int"] = Float64(elem.fint2))
+    # The reader takes a missing `edge2_int` as equal to `edge1_int`, so a zero has to be written.
+    iszero(elem.fint1) && iszero(elem.fint2) || (bend["edge2_int"] = Float64(elem.fint2))
     !iszero(elem.gap) && (bend["hgap"] = Float64(elem.gap / 2))
     definition = Dict{String,Any}(
         "kind" => "Bend",

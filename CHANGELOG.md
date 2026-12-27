@@ -30,6 +30,8 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- **`write_pals` lost `fint2 = 0` of a bend with `fint1 ≠ 0`**: it left the zero out, and a missing
+  exit value is read as that of the entrance.
 - **`LongitudinalRFMap` slipped too much for `β0 < 1`**, by `1/β0`: 14 % for 1 GeV protons and
   4.9 times for 20 MeV protons. It took the circumference as `h c/f` where the RF of a
   synchronous particle has `C = h β0 c/f`. The slip is now `−h c η δE/(β0 f)`, as it was before
