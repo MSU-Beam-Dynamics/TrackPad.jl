@@ -40,8 +40,9 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   crash Julia. They are an `ArgumentError` now.
 - **Wigglers with a high harmonic were tracked with too few steps.** With a 5th harmonic, the 10
   steps per period all fell on nodes of its field: no radiation, and half the focusing. `Nsteps`
-  now follows the highest harmonic: by default 10 for each of its periods, and a value that
-  gives fewer than 6 is raised. Wigglers with the fundamental alone and at least 6 steps are unchanged.
+  now follows the highest harmonic: by default 11 for each of its periods, and a value that
+  gives fewer than 7 is raised. The odd number also makes the quantum excitation more accurate. For the
+  fundamental alone the default is 11 instead of 10, and `Nsteps` from 7 on is kept.
 - **`fastfindm66_refpts` and `findm66_refpts` took every segment about the initial reference**, so
   the product of the maps was not that of the line when the trajectory leaves the axis: a
   corrector or an off-momentum reference followed by a sextupole. The reference now moves along.

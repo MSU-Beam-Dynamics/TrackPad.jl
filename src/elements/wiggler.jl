@@ -11,10 +11,11 @@ element's float type; horizontal-field (`Bx`) blocks require nonzero `kx` and
 
 `Nsteps` is the number of integration steps, and of radiation kicks, per period
 `lw`. The field oscillates `|kz/kw|` times in that length, so the steps have to
-follow the highest harmonic: the default is 10 for each period of it (10 for the
-fundamental alone, 50 with a fifth harmonic), and a smaller number than 6 for
+follow the highest harmonic: the default is 11 for each period of it (11 for the
+fundamental alone, 55 with a fifth harmonic), and a smaller number than 7 for
 each period of it is raised to that. With fewer, the steps can all fall on nodes
-of the field, where the wiggler neither focuses nor radiates.
+of the field, where the wiggler neither focuses nor radiates. An odd number is the
+better choice: the two halves of a period then have different points.
 
 The radiation-off map and direct `pass!` are normalised by the legacy `energy`,
 `mass`, and `charge` fields for JuTrack compatibility. Radiation-enabled
@@ -49,11 +50,14 @@ struct Wiggler{T, N, V<:AbstractVector{T}} <: AbstractMagnet
 end
 
 # Steps per period of the highest harmonic: the default, and the least that is
-# accepted. The squared field needs more than two for its average to be right;
-# with six, that of its cube, which drives the quantum excitation, is within 2%
-# whatever the phase of the harmonic.
-const WIGGLER_DEFAULT_STEPS = 10
-const WIGGLER_MIN_STEPS = 6
+# accepted. N midpoints per period `lw` give the average of the squared field unless
+# N divides the sum or the difference of two of its harmonics. No N does that for
+# every wiggler, not even a prime (11 fails for the harmonics 5 and 6), but any N
+# above twice the highest harmonic does. An odd number per period of the harmonic
+# samples |B|³, which drives the quantum excitation, at twice as many different
+# points: it is within 9e-5 with 11 and 2e-3 with 10, 6e-4 with 7 and 2e-2 with 6.
+const WIGGLER_DEFAULT_STEPS = 11
+const WIGGLER_MIN_STEPS = 7
 
 # Steps per period `lw` that give `n` to each period of the highest harmonic
 # listed in the blocks `By` and `Bx`. A harmonic of zero amplitude counts too:
