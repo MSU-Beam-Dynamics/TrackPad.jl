@@ -2786,29 +2786,6 @@ end
     return g * x, g * y
 end
 
-"""
-    _round_beam_field_series(x, y, sigma2) -> (Ex, Ey)
-
-The round-beam field written as its everywhere-convergent power series in
-`u = r^2 / (2 sigma^2)`: `2 (1 - e^{-u}) / r^2 = (1/sigma^2) Σ_k (-u)^k / (k+1)!`.
-This form has no division by `r^2`, so it is the one used for series (TPSA)
-coordinates, whose reference orbit is usually on axis. 41 terms give full
-double precision for `u ≲ 12`, i.e. reference amplitudes below ~5 σ.
-"""
-# c[k+1] = (-1)^k / (k+1)!, k = 0..40
-const _ROUND_SERIES_C = ntuple(i -> Float64((-1)^(i - 1) // factorial(big(i))), 41)
-
-@inline function _round_beam_field_series(x, y, sigma2)
-    u = (x * x + y * y) / (2 * sigma2)
-    # Horner in u from the highest term.
-    g = _ROUND_SERIES_C[end] * u
-    @inbounds for k in (length(_ROUND_SERIES_C) - 1):-1:2
-        g = (g + _ROUND_SERIES_C[k]) * u
-    end
-    g = (g + _ROUND_SERIES_C[1]) / sigma2
-    return g * x, g * y
-end
-
 # Bassetti & Erskine, CERN-ISR-TH/80-06, for sigmax > sigmay. The formula holds
 # for y >= 0; y < 0 follows from Ey(x,-y) = -Ey(x,y), Ex(x,-y) = Ex(x,y). The
 # reflection is written out, not done by a recursive call: with recursion

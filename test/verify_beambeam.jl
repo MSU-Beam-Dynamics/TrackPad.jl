@@ -397,6 +397,87 @@ end
     @test_throws ArgumentError tpsa_map(ell, bb_beam; order=1)
 end
 
+# n! c_n(u0) = g⁽ⁿ⁾(u0) of g(u) = (1 - e^{-u})/u from its Maclaurin series, with
+# enough digits that the cancellation at large u0 does no harm.
+function round_field_reference(u0::Float64, n::Int)
+    return setprecision(BigFloat, 4096) do
+        u = BigFloat(u0)
+        total = zero(BigFloat)
+        term = one(BigFloat) / (n + 1)          # (-u)^k/k! times 1/(n+k+1)
+        power = one(BigFloat)
+        k = 0
+        while true
+            term = power / (n + k + 1)
+            total += term
+            k += 1
+            power *= -u / k
+            k > 2u && abs(power) < big"1e-60" && break
+        end
+        return Float64((-1)^n * total / factorial(big(n)))
+    end
+end
+
+@testset "TPSA: round beam at any separation" begin
+    @testset "Taylor coefficients of the field at u0 = $u0" for u0 in
+            (0.0, 1e-9, 0.3, 4.0, 7.9, 9.1, 12.5, 18.0, 32.0, 50.0, 200.0, 700.0)
+        for order in (1, 2, 3, 8)
+            c = TrackPad._round_field_taylor(u0, order)
+            @test length(c) == order + 1
+            for n in 0:order
+                @test c[n + 1] ≈ round_field_reference(u0, n) rtol=1e-13
+            end
+        end
+    end
+    # far away the beam is a line charge, 2/r: no term overflows or is NaN
+    @test TrackPad._round_field_taylor(1e8, 2) ≈ [1e-8, -1e-16, 1e-24] rtol=1e-12
+    @test TrackPad._round_field_taylor(20.0f0, 2) isa Vector{Float32}
+
+    # the maps: value, first and second derivatives of the kick against those of
+    # px = A x (2/r²)(1 - e^{-r²/2σ²}) taken with central differences in 256 bits
+    amp = 1.0e-8
+    σ = 1.0e-4
+    lat = Lattice(AbstractElement[StrongThinGaussianBeam(amp, σ, σ)])
+    kick(x, y) = (r2 = x^2 + y^2; amp .* (x, y) .* (-2expm1(-r2 / (2big(σ)^2)) / r2))
+    e(j...) = [count(==(k), j) for k in 1:6]
+    for n in (3, 4, 5, 6, 8, 20), angle in (0.0, 0.7)
+        x, y = n * σ * cos(angle), n * σ * sin(angle)
+        m = tpsa_map(lat, bb_beam; order=2, closed_orbit=[x, 0.0, y, 0.0, 0.0, 0.0])
+        setprecision(BigFloat, 256) do
+            X, Y, h = big(x), big(y), big"1e-15"
+            at(i, j) = kick(X + i * h, Y + j * h)
+            scale = amp / σ^2 / n^2
+            for (row, k) in ((2, 1), (4, 2))
+                @test cst(m[row]) ≈ Float64(at(0, 0)[k]) rtol=1e-13 atol=1e-20
+                @test element(m[row], e(1)) ≈ Float64((at(1, 0) .- at(-1, 0))[k] / 2h) atol=1e-12 * scale
+                @test element(m[row], e(3)) ≈ Float64((at(0, 1) .- at(0, -1))[k] / 2h) atol=1e-12 * scale
+                xx = (at(1, 0) .- 2 .* at(0, 0) .+ at(-1, 0))[k] / h^2 / 2
+                xy = (at(1, 1) .- at(1, -1) .- at(-1, 1) .+ at(-1, -1))[k] / 4h^2
+                @test element(m[row], e(1, 1)) ≈ Float64(xx) atol=1e-11 * scale / σ
+                @test element(m[row], e(1, 3)) ≈ Float64(xy) atol=1e-11 * scale / σ
+            end
+        end
+    end
+
+    # the slices of a thick strong beam
+    thick = StrongGaussianBeam(1.0, M_PROTON, 1.0, 10^11, 1e11, (σ, σ); weak_beam=bb_beam,
+                               nzslice=3, zslice_center=[-5e-3, 0.0, 5e-3], xoffsets=fill(-7σ, 3))
+    far = Lattice(AbstractElement[Drift(0.3), thick, Drift(0.3)])
+    m = tpsa_map(far, bb_beam; order=1, closed_orbit=zeros(6))
+    M = [element(m[i], e(j)) for i in 1:6, j in 1:6]
+    @test abs(M[2, 1]) > 0.01
+    @test M ≈ transfer_map(far, bb_beam; h=1e-9) rtol=1e-6
+
+    # and the optics of a ring with a long-range encounter, whose default is these maps
+    ring = Lattice(vcat(StrongThinGaussianBeam(1e-9, σ, σ; xoffset=-8σ),
+                        repeat(AbstractElement[Quadrupole(0.5, 1.2), Drift(1.0),
+                                               Quadrupole(0.5, -1.2), Drift(1.0)], 8)); periodic=true)
+    tpsa, fd = twiss(ring, bb_beam), twiss(ring, bb_beam; method=:fd)
+    bare = twiss(Lattice(ring.elements[2:end]; periodic=true), bb_beam)
+    @test abs(tpsa.tunex - bare.tunex) > 1e-4
+    @test tpsa.tunex ≈ fd.tunex atol=1e-7
+    @test tpsa.tuney ≈ fd.tuney atol=1e-7
+end
+
 @testset "PALS BeamBeam builds a physical amplitude" begin
     path, io = mktemp()
     write(io, """

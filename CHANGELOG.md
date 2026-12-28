@@ -23,6 +23,11 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **TPSA maps of a round beam-beam kick were wrong beyond a separation of 5σ**: the power series
+  of the field about zero loses all its digits there, and the focusing was off by 2000 times at
+  6σ and by 10¹³ at 8σ. `twiss` and the other optics with `method=:tpsa`, the default, were
+  wrong for long-range encounters; tracking was not. The field is now expanded about the position
+  of the reference particle, exact at any separation and order.
 - **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its
   entrance and kicked in the middle. The phase is now that of the middle, as in `RFCavity`
   and `AccelCavity`. For 5 MV at 400 MHz and 0.4 m the error of the symplectic condition was

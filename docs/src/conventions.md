@@ -361,7 +361,8 @@ synchro-beam mapping: slice `i` meets a weak particle of coordinate `z` at
 `s* = (z - zslice_center[i])/2` from the IP (both `z` and `zslice_center`
 positive toward the head of their bunch), with drift–kick–drift-back in the
 transverse plane, constant beam size along the bunch (no hourglass) and no
-energy update. TPSA maps support round strong beams only.
+energy update. TPSA maps support round strong beams only, at any separation of
+the two beams.
 
 The following specialized paths remain approximations or require a separate
 model-specific normalization audit:
