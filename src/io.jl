@@ -677,7 +677,7 @@ end
 
 """
     read_madx(filename; sequence=nothing, beam_energy=nothing,
-              mass=nothing, charge=nothing, num_int_steps=10,
+              mass=nothing, charge=nothing, num_int_steps=nothing,
               strict=true, periodic=nothing) -> (Lattice, Beam)
 
 Read a MAD-X lattice file (`.seq`, `.mad`, `.madx`) and return a `(Lattice, Beam)` pair.
@@ -695,10 +695,17 @@ element definitions, `LINE`/`SEQUENCE` definitions, `BEAM` commands, `USE,PERIOD
 # Unit conversions (MAD-X → TrackPad)
 | MAD-X | Unit       | TrackPad | Unit          |
 |-------|-----------|----------|---------------|
-| VOLT  | MV        | volt     | V             |
+| VOLT  | MV        | volt     | V, over the charge number |
 | FREQ  | MHz       | freq     | Hz            |
-| LAG   | cycles    | lag      | m (×C/freq)   |
+| LAG   | cycles    | lag      | m, `(1/2 - LAG) c/freq`, or `-LAG c/freq` for negative charge |
 | HGAP  | m (half)  | gap      | m (full, ×2)  |
+
+# Beam
+The [`Beam`](@ref) is that of the `BEAM` command for the sequence, by the rules of MAD-X:
+`PARTICLE` (a positron if it is missing), `MASS` and `CHARGE` for an ion or a particle MAD-X
+does not know, and the first of `ENERGY`, `PC`, `GAMMA`, `BETA`, `BRHO`. A later `BEAM` changes
+what it names and keeps the rest. `beam_energy` (total, eV), `mass` (eV) and `charge` replace
+the values of the file. Without a `BEAM` the beam is a 1 GeV electron, with a warning.
 """
 function read_madx(filename::AbstractString;
                    sequence::Union{String,Symbol,Nothing} = nothing,
@@ -718,6 +725,19 @@ function read_madx(filename::AbstractString;
         "pi"    => π,
         "twopi" => 2π,
         "e"     => exp(1.0),
+        "degrad" => 180 / π,
+        "raddeg" => π / 180,
+        "clight" => _C_IO,
+        # masses in GeV, those of `Beam` so that ENERGY = 10*PMASS has γ = 10
+        "emass"  => M_ELECTRON / 1e9,
+        "pmass"  => M_PROTON / 1e9,
+        "nmass"  => _NEUTRON_MASS / 1e9,
+        "mumass" => _MUON_MASS / 1e9,
+        "umass"  => 0.93149410242,
+        "qelect" => 1.602176634e-19,
+        "hbar"   => 6.582119569e-25,
+        "erad"   => classical_radius(M_ELECTRON, 1.0),
+        "prad"   => classical_radius(M_PROTON, 1.0),
     )
 
     # Two-pass variable pre-scan: handles variables defined after their use
@@ -729,11 +749,11 @@ function read_madx(filename::AbstractString;
     sequences  = Dict{String,_MADXSequence}()
     use_period = Ref{String}("")
     use_is_periodic = Ref(false)
-    beam_info = Dict{String,Any}()
+    beams = _MADXBeams(Dict{String,_MADXBeam}(), strict)
 
     _madx_parse!(
         tokens, vars, type_defs, line_defs, sequences, use_period,
-        use_is_periodic, beam_info,
+        use_is_periodic, beams,
     )
 
     # Choose root sequence / line
@@ -749,8 +769,9 @@ function read_madx(filename::AbstractString;
         error("Sequence/LINE '$seq_name' not found in MAD-X file")
 
     beam = _madx_beam(
-        beam_info; beam_energy=beam_energy, mass=mass, charge=charge,
+        beams, seq_name; beam_energy=beam_energy, mass=mass, charge=charge,
     )
+    by_harmonic = Set{Symbol}()                 # cavities with HARMON and no FREQ
 
     # Build TrackPad elements (skip unknowns with a warning)
     unknown_types = Set{String}()
@@ -763,10 +784,18 @@ function read_madx(filename::AbstractString;
         return _madx_build_element(
             n, type_defs[n], type_defs;
             strict=strict, beam_energy=beam.energy, beam_charge=beam.charge,
-            num_int_steps=num_int_steps,
+            num_int_steps=num_int_steps, by_harmonic=by_harmonic,
         )
     end
     elements = _madx_expand(seq_name, sequences, line_defs, build)
+    if !isempty(by_harmonic)
+        # They were built for one turn per second.
+        turns = beam.beta * _C_IO / sum(get_length, elements)
+        elements = AbstractElement[
+            e isa RFCavity && e.name in by_harmonic ?
+            _replace_element_fields(e, (freq=e.freq * turns, lag=e.lag / turns)) : e
+            for e in elements]
+    end
 
     ring_boundary = periodic === nothing ? use_is_periodic[] : periodic
     lat = Lattice(
@@ -775,24 +804,119 @@ function read_madx(filename::AbstractString;
     return lat, beam
 end
 
-function _madx_beam(beam_info;
+const _MUON_MASS = 105.6583755e6                # eV
+const _NEUTRON_MASS = 939.56542052e6            # eV, what MAD-X gives an ion without MASS
+
+# The particles whose mass and charge MAD-X knows; it ignores MASS and CHARGE for them.
+const _MADX_PARTICLES = Dict(
+    "positron" => (M_ELECTRON, 1.0), "electron" => (M_ELECTRON, -1.0),
+    "proton" => (M_PROTON, 1.0), "antiproton" => (M_PROTON, -1.0),
+    "posmuon" => (_MUON_MASS, 1.0), "negmuon" => (_MUON_MASS, -1.0),
+)
+
+# What a BEAM command can fix the energy with. The first one given counts.
+const _MADX_ENERGIES = ("energy", "pc", "gamma", "beta", "brho")
+
+# A beam as MAD-X keeps it from one BEAM command to the next, with mass, ENERGY and PC in eV.
+mutable struct _MADXBeam
+    particle::String
+    mass::Float64
+    charge::Float64
+    fixed::String                               # one of _MADX_ENERGIES, and its value
+    value::Float64
+    bv::Float64
+    stale::String                               # attribute set by `beam->x = ...` since
+end
+_MADXBeam() = _MADXBeam("positron", M_ELECTRON, 1.0, "energy", 1.0e9, 1.0, "")
+
+# The default beam is under "", the others under the name of their sequence.
+struct _MADXBeams
+    beams::Dict{String,_MADXBeam}
+    strict::Bool
+end
+
+function _madx_unsupported_beam(beams::_MADXBeams, message)
+    beams.strict && throw(ArgumentError("MAD-X BEAM: $message"))
+    @warn "MAD-X BEAM: $message"
+end
+
+function _madx_beam_of(fixed, value, mass, charge)
+    kw = (mass=mass, charge=charge)
+    fixed == "energy" && return Beam(value; kw...)
+    fixed == "pc" && return Beam(; pc=value, kw...)
+    fixed == "gamma" && return Beam(value * mass; kw...)
+    fixed == "beta" && return 0 < value < 1 ? Beam(mass / sqrt(1 - value^2); kw...) :
+        throw(ArgumentError("MAD-X BEAM: BETA = $value is not between 0 and 1"))
+    return Beam(; pc=value * _C_IO * abs(charge), kw...)                       # Bρ = P0/|q|
+end
+
+# A BEAM command with the attributes `given`: what it does not name stays, as in MAD-X.
+function _madx_update_beam!(beams::_MADXBeams, beam::_MADXBeam, given)
+    before = (beam.mass, beam.charge)
+    energy = _madx_beam_of(beam.fixed, beam.value, before...).energy
+    mass, charge = get(given, "mass", nothing), get(given, "charge", nothing)
+    mass === nothing || (mass *= 1e9)
+    if haskey(given, "particle")
+        name = beam.particle = given["particle"]
+        if haskey(_MADX_PARTICLES, name)
+            beam.mass, beam.charge = _MADX_PARTICLES[name]
+            same(x, y) = x === nothing || isapprox(x, y; rtol=1e-6)
+            same(mass, beam.mass) && same(charge, beam.charge) || @warn(
+                "MAD-X BEAM: MASS and CHARGE are ignored for PARTICLE=$name, as in MAD-X. " *
+                "Use PARTICLE=ION for another particle.")
+        elseif name == "ion"
+            beam.mass, beam.charge = something(mass, _NEUTRON_MASS), something(charge, 1.0)
+            mass === nothing && @warn(
+                "MAD-X BEAM: PARTICLE=ION without MASS; MAD-X takes that of the neutron")
+            charge === nothing && @warn("MAD-X BEAM: PARTICLE=ION without CHARGE; MAD-X takes +1")
+        else
+            mass === nothing && _madx_unsupported_beam(beams,
+                "PARTICLE=$name is not known and has no MASS; MAD-X takes that of the electron")
+            charge === nothing && _madx_unsupported_beam(beams,
+                "PARTICLE=$name is not known and has no CHARGE; MAD-X takes +1")
+            beam.mass, beam.charge = something(mass, M_ELECTRON), something(charge, 1.0)
+        end
+    elseif mass !== nothing
+        beam.particle, beam.mass, beam.charge = "default", mass, something(charge, 1.0)
+        charge === nothing && @warn("MAD-X BEAM: MASS without CHARGE; MAD-X takes +1")
+    elseif charge !== nothing
+        beam.particle == "ion" ? (beam.charge = charge) : charge == beam.charge || @warn(
+            "MAD-X BEAM: CHARGE without MASS or PARTICLE is ignored for '$(beam.particle)', as in MAD-X")
+    end
+    named = [key for key in _MADX_ENERGIES if haskey(given, key)]
+    if isempty(named)
+        (beam.mass, beam.charge) == before || ((beam.fixed, beam.value) = ("energy", energy))
+    else
+        length(named) > 1 && @warn(
+            "MAD-X BEAM: $(uppercase(named[1])) counts, $(uppercase(join(named[2:end], ", "))) ignored, as in MAD-X")
+        beam.fixed = named[1]
+        beam.value = given[named[1]] * (named[1] in ("energy", "pc") ? 1e9 : 1.0)
+    end
+    beam.bv = get(given, "bv", beam.bv)
+    beam.stale = ""
+    return beam
+end
+
+function _madx_beam(beams::_MADXBeams, sequence;
                     beam_energy::Union{Real,Nothing}=nothing,
                     mass::Union{Real,Nothing}=nothing,
                     charge::Union{Real,Nothing}=nothing)
-    inferred_mass, inferred_charge =
-        _pals_species_defaults(get(beam_info, "particle", "electron"))
-    beam_mass = mass === nothing ? inferred_mass : Float64(mass)
-    beam_charge = charge === nothing ? inferred_charge : Float64(charge)
-    # MAD-X ENERGY is the total energy and PC the momentum, both in GeV.
-    if beam_energy !== nothing
-        return Beam(Float64(beam_energy); mass=beam_mass, charge=beam_charge)
-    elseif haskey(beam_info, "pc")
-        return Beam(; pc=Float64(beam_info["pc"]) * 1.0e9, mass=beam_mass, charge=beam_charge)
-    elseif haskey(beam_info, "energy")
-        return Beam(Float64(beam_info["energy"]) * 1.0e9; mass=beam_mass, charge=beam_charge)
-    else
-        return Beam(1.0e9; mass=beam_mass, charge=beam_charge)
+    beam = get(beams.beams, sequence, get(beams.beams, "", nothing))
+    if beam === nothing
+        beam_energy === nothing && @warn(
+            "the MAD-X file has no BEAM for '$sequence'; using a 1 GeV electron. Cavities get their " *
+            "energy and charge from the beam: pass `beam_energy`, `mass` and `charge`.")
+        beam = _MADXBeam("electron", M_ELECTRON, -1.0, "energy", 1.0e9, 1.0, "")
     end
+    isempty(beam.stale) || _madx_unsupported_beam(beams,
+        "`beam->$(beam.stale) = ...` changes one number and leaves the others as they were; " *
+        "write BEAM, $(uppercase(beam.stale))=...")
+    beam.bv == 1 || _madx_unsupported_beam(beams,
+        "BV = $(beam.bv) reverses the fields of the sequence, which TrackPad does not do")
+    m = mass === nothing ? beam.mass : Float64(mass)
+    q = charge === nothing ? beam.charge : Float64(charge)
+    beam_energy === nothing || return Beam(Float64(beam_energy); mass=m, charge=q)
+    return _madx_beam_of(beam.fixed, beam.value, m, q)
 end
 
 # An item of a LINE: a name or a parenthesized list, repeated `count` times.
@@ -933,7 +1057,7 @@ function _madx_consume_until_semi!(s)
 end
 
 function _madx_parse!(tokens, vars, type_defs, line_defs, sequences, use_period,
-                      use_is_periodic, beam_info)
+                      use_is_periodic, beams)
     s = _MADXState(tokens, 1)
     while !_done(s)
         tok = _peek(s)
@@ -955,13 +1079,16 @@ function _madx_parse!(tokens, vars, type_defs, line_defs, sequences, use_period,
         if s.pos+1 <= length(s.tokens) && s.tokens[s.pos+1] == ":"
             name = _next!(s); _next!(s)
             _madx_parse_def!(
-                s, name, vars, type_defs, line_defs, sequences, beam_info,
+                s, name, vars, type_defs, line_defs, sequences, beams,
             )
             continue
         end
         # BEAM command
         if tok == "beam"
-            _next!(s); _madx_parse_beam!(s, vars, beam_info); continue
+            _next!(s); _madx_parse_beam!(s, vars, beams); continue
+        end
+        if tok == "resbeam"
+            _next!(s); _madx_parse_beam!(s, vars, beams; reset=true); continue
         end
         # USE command — extract period/sequence name
         if tok == "use"
@@ -975,11 +1102,11 @@ function _madx_parse!(tokens, vars, type_defs, line_defs, sequences, use_period,
 end
 
 function _madx_parse_def!(s, name, vars, type_defs, line_defs, sequences,
-                          beam_info)
+                          beams)
     kw = uppercase(_next!(s))
 
     if kw == "BEAM"
-        _madx_parse_beam!(s, vars, beam_info)
+        _madx_parse_beam!(s, vars, beams)
         return
     end
 
@@ -1108,24 +1235,51 @@ function _madx_parse_seq_elem!(s, placements, type_defs, vars)
     _madx_consume_until_semi!(s)
 end
 
-function _madx_parse_beam!(s, vars, beam_info)
-    _peek(s) == "," && _next!(s)
+# `beam, x=...`, `beam->x = ...` and `beam%sequence->x = ...`, after the word BEAM.
+function _madx_parse_beam!(s, vars, beams::_MADXBeams; reset::Bool=false)
+    sequence = ""
+    if _peek(s) == "%"
+        _next!(s); sequence = _next!(s)
+    end
+    assigned = _peek(s) == "-" && s.pos < length(s.tokens) && s.tokens[s.pos+1] == ">"
+    assigned && (_next!(s); _next!(s))
+    given = Dict{String,Any}()
     while !_done(s) && _peek(s) != ";"
-        _peek(s) == "," && (_next!(s); continue)
         key = _next!(s)
-        if _peek(s) in ("=", ":=")
-            _next!(s)
-            if key == "particle"
-                beam_info[key] = strip(_next!(s), ['"', '\''])
-            else
-                beam_info[key] = _eval_expr!(s, vars)
-            end
+        _peek(s) in ("=", ":=") || continue                   # a comma or a flag
+        _next!(s)
+        if key == "sequence"
+            sequence = strip(_next!(s), ['"', '\''])
+        elseif key == "particle"
+            given[key] = strip(_next!(s), ['"', '\''])
+        elseif key in ("mass", "charge", "bv") || key in _MADX_ENERGIES
+            given[key] = _eval_expr!(s, vars)
         else
-            beam_info[key] = true
+            while !_done(s) && !(_peek(s) in (",", ";")); _next!(s); end
         end
-        _peek(s) == "," && _next!(s)
     end
     _madx_consume_until_semi!(s)
+
+    reset && (beams.beams[sequence] = _MADXBeam(); return)
+    if !assigned
+        beam = get!(_MADXBeam, beams.beams, sequence)
+        return _madx_update_beam!(beams, beam, given)
+    end
+    # MAD-X stores the number and computes nothing from it until the next BEAM, which takes the
+    # energy, mass and charge as they are then.
+    beam = get(beams.beams, sequence, nothing)
+    beam === nothing && return
+    for (key, value) in given
+        if key == "bv"
+            beam.bv = value
+            continue
+        end
+        energy = _madx_beam_of(beam.fixed, beam.value, beam.mass, beam.charge).energy
+        key == "mass" && (beam.mass = value * 1e9)
+        key == "charge" && (beam.charge = value)
+        beam.fixed, beam.value = "energy", key == "energy" ? value * 1e9 : energy
+        beam.stale = key
+    end
 end
 
 function _madx_parse_use!(s, use_period, use_is_periodic)
@@ -1337,7 +1491,8 @@ end
 function _madx_build_element(name::String, d::Dict, type_defs::Dict;
                              strict::Bool=true, beam_energy::Real=1.0e9,
                              beam_charge::Real=1.0,
-                             num_int_steps::Union{Integer,Nothing}=nothing)
+                             num_int_steps::Union{Integer,Nothing}=nothing,
+                             by_harmonic::Set{Symbol}=Set{Symbol}())
     # `nothing` keeps each element constructor's own default, which differs by
     # type (see the elements guide); an explicit value overrides all of them.
     steps = _pals_steps_kw(num_int_steps)
@@ -1362,10 +1517,10 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
     fint2  = fintx < 0 ? fint : fintx
     hgap   = Float64(get(p, "hgap",   0.0))
     gap    = 2.0 * hgap
-    volt   = Float64(get(p, "volt",   0.0)) * 1e6
+    # The kick of a MAD-X cavity does not depend on the charge: VOLT is the energy gain in MV.
+    volt   = Float64(get(p, "volt",   0.0)) * 1e6 / abs(beam_charge)
     freq   = Float64(get(p, "freq",   0.0)) * 1e6
     lag_c  = Float64(get(p, "lag",    0.0))
-    lag_m  = freq > 0 ? lag_c * _C_IO / freq : 0.0
     h_     = Float64(get(p, "harmon", 1.0))
     ks     = Float64(get(p, "ks",     0.0))
     hkick  = Float64(get(p, "hkick",  0.0))
@@ -1422,6 +1577,13 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
                               (k1, k2, k3), (k1s, k2s, k3s), tilt;
                               fint1=fint, fint2=fint2, gap=gap, steps...)
     elseif mtype == "RFCAVITY"
+        if iszero(freq) && haskey(p, "harmon")
+            freq = h_
+            push!(by_harmonic, sname)
+        end
+        # MAD-X: ΔE = VOLT sin(2π LAG - ωt); here ΔE = q volt sin(ω(z + lag)/c) with z = -ct.
+        turns = mod(beam_charge > 0 ? 0.5 - lag_c : -lag_c, 1.0)
+        lag_m = freq > 0 ? turns * _C_IO / freq : 0.0
         return RFCavity(
             L, volt, freq, lag_m;
             name=sname, h=h_, energy=Float64(beam_energy),
@@ -1429,7 +1591,7 @@ function _madx_build_element(name::String, d::Dict, type_defs::Dict;
         )
     elseif mtype == "CRABCAVITY"
         reject("tilt")
-        phi = lag_c * 2π
+        phi = lag_c * 2π + (beam_charge > 0 ? 0.0 : π)
         return CrabCavity(
             L; name=sname, volt=volt, freq=freq,
             phi=phi, energy=Float64(beam_energy),

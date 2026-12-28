@@ -337,6 +337,158 @@ end
     end
 end
 
+# BEAM commands and what MAD-X 5.09.03 makes of them: mass [GeV], charge, total energy [GeV]
+const MADX_BEAMS = (
+    ("s1", "beam", 0.00051099895, 1, 1),
+    ("s1", "beam, particle=proton, energy=7000", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=electron, pc=3", 0.00051099895, -1, 3.00000004352),
+    ("s1", "beam, particle=proton, energy=5, pc=3", 0.93827208816, 1, 5),
+    ("s1", "beam, particle=proton, energy=5, gamma=3", 0.93827208816, 1, 5),
+    ("s1", "beam, particle=proton, pc=5, gamma=3", 0.93827208816, 1, 5.08727377988),
+    ("s1", "beam, particle=proton, gamma=3", 0.93827208816, 1, 2.81481626448),
+    ("s1", "beam, particle=proton, beta=0.5", 0.93827208816, 1, 1.08342328534),
+    ("s1", "beam, particle=proton, brho=10", 0.93827208816, 1, 3.14132238059),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, brho=10", 193.7, 82, 312.97282345),
+    ("s1", "beam, particle=proton, gamma=3, beta=0.5", 0.93827208816, 1, 2.81481626448),
+    ("s1", "beam, particle=proton, beta=0.5, brho=10", 0.93827208816, 1, 1.08342328534),
+    ("s1", "beam, particle=antiproton, energy=5", 0.93827208816, -1, 5),
+    ("s1", "beam, particle=posmuon, energy=5", 0.1056583755, 1, 5),
+    ("s1", "beam, particle=negmuon, energy=5", 0.1056583755, -1, 5),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, energy=200000", 193.7, 82, 200000),
+    ("s1", "beam, particle=ion, energy=200", 0.93956542052, 1, 200),
+    ("s1", "beam, particle=ion, charge=79, energy=200", 0.93956542052, 79, 200),
+    ("s1", "beam, particle=lead, mass=193.7, charge=82, energy=20000", 193.7, 82, 20000),
+    ("s1", "beam, particle=lead, energy=20000", 0.00051099895, 1, 20000),
+    ("s1", "beam, mass=2.8, charge=2, energy=300", 2.8, 2, 300),
+    ("s1", "beam, mass=2.8, energy=300", 2.8, 1, 300),
+    ("s1", "beam, charge=-1, energy=300", 0.00051099895, 1, 300),
+    ("s1", "beam, particle=proton, mass=2.8, charge=2, energy=300", 0.93827208816, 1, 300),
+    ("s1", "beam, particle=electron, charge=1, energy=3", 0.00051099895, -1, 3),
+    ("s1", "beam, particle=proton", 0.93827208816, 1, 1),
+    ("s1", "beam, energy=7000; beam, particle=proton", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=proton, energy=7000; beam, pc=450", 0.93827208816, 1, 450.000978171),
+    ("s1", "beam, particle=proton, energy=7000; beam, gamma=2", 0.93827208816, 1, 1.87654417632),
+    ("s1", "beam, particle=proton, pc=3; beam, particle=electron", 0.00051099895, -1, 3.14330312),
+    ("s1", "beam, particle=proton, energy=7000; beam->energy=450; beam", 0.93827208816, 1, 450),
+    ("s1", "beam, particle=proton, energy=7000; beam->pc=450; beam", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=proton, energy=7000; beam->mass=2; beam->charge=2; beam", 2, 2, 7000),
+    ("s1", "beam, particle=proton, energy=pmass*10", 0.93827208816, 1, 9.3827208816),
+    ("s1", "e0=nmass*208; beam, particle=ion, mass=e0, charge=82, energy=208*2", 195.429607468, 82, 416),
+    ("s1", "eb:=450; beam, particle=proton, energy:=eb; eb=7000", 0.93827208816, 1, 450),
+    ("s1", "beam, particle='proton', energy=7000", 0.93827208816, 1, 7000),
+    ("s1", "beam, sequence=s1, particle=proton, energy=7000", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=electron, energy=3; beam, sequence=s2, particle=proton, energy=7000", 0.00051099895, -1, 3),
+    ("s1", "beam, particle=electron, energy=3; beam, sequence=s1, particle=proton, energy=7000", 0.93827208816, 1, 7000),
+    ("s1", "beam, sequence=s1, particle=proton, energy=7000; beam, particle=electron, energy=3", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=proton, energy=7000; beam, sequence=s1, energy=450", 0.00051099895, 1, 450),
+    ("s2", "beam, sequence=s1, particle=proton, energy=7000; beam, sequence=s2, particle=ion, mass=193.7, charge=82, energy=570000", 193.7, 82, 570000),
+    ("s1", "beam, sequence=s1, particle=proton, energy=7000; beam%s1->energy=450; beam, sequence=s1", 0.93827208816, 1, 450),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, energy=20000; beam, energy=570000", 193.7, 82, 570000),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, energy=20000; beam, particle=proton", 0.93827208816, 1, 20000),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, energy=20000; beam, mass=100", 100, 1, 20000),
+    ("s1", "beam, particle=proton, energy=20; beam, mass=2.8, charge=2", 2.8, 2, 20),
+    ("s1", "beam, particle=proton, energy=20; beam, charge=-1", 0.93827208816, 1, 20),
+    ("s1", "beam, particle=ion, mass=193.7, charge=82, energy=20000; beam, charge=79", 193.7, 79, 20000),
+    ("s1", "beam, particle=lead, mass=193.7, charge=82, energy=20000; beam, charge=79", 193.7, 82, 20000),
+    ("s1", "beam, particle=electron, brho=10", 0.00051099895, -1, 2.99792462355),
+    ("s1", "beam, particle=ion, mass=2, charge=-2, brho=10", 2, -2, 6.32061762),
+    ("s1", "b1: beam, particle=proton, energy=7000; b2: beam, energy=450", 0.93827208816, 1, 450),
+    ("s1", "beam, particle=proton, energy=7000, radiate, -bunched, npart=1e11, kbunch=2, ex=1e-9", 0.93827208816, 1, 7000),
+    ("s1", "beam, particle=proton, energy=7000; beam, sequence=s1, particle=electron, energy=3; resbeam, sequence=s1", 0.00051099895, 1, 1),
+    ("s1", "beam, particle=proton, energy=7000; use, sequence=s1; beam, particle=electron, energy=3", 0.00051099895, -1, 3),
+)
+
+@testset "MAD-X BEAM commands" begin
+    sequences = "q: quadrupole, l=0.3, k1=0.1; s1: sequence, l=1, refer=entry; q, at=0; endsequence;" *
+                "s2: sequence, l=2, refer=entry; q, at=0; endsequence;\n"
+    read_beam(text; sequence="s1", kw...) = mktempdir() do dir
+        path = joinpath(dir, "beam.madx")
+        write(path, sequences * text)
+        read_madx(path; sequence=sequence, kw...)[2]
+    end
+    quietly(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    for (sequence, text, mass, charge, energy) in MADX_BEAMS
+        beam = quietly(() -> read_beam(text * ";"; sequence=sequence, strict=false))
+        @test beam.mass / 1e9 ≈ mass rtol = 1e-8                # MAD-X rounds the electron mass
+        @test beam.charge == charge
+        @test beam.energy / 1e9 ≈ energy rtol = 1e-8
+    end
+
+    # The keywords replace what the file says, and the rest stays
+    lead = "beam, particle=ion, mass=193.7, charge=82, "
+    @test read_beam(lead * "energy=20000;"; beam_energy=5.7e14).energy == 5.7e14
+    @test read_beam(lead * "energy=20000;"; beam_energy=5.7e14).charge == 82
+    @test read_beam(lead * "brho=10;"; charge=79).charge == 79
+    @test p0c(read_beam(lead * "brho=10;"; charge=79)) ≈ 10 * 299792458.0 * 79
+    @test read_beam(lead * "gamma=100;"; mass=1.0e11).energy ≈ 1.0e13
+
+    # What MAD-X would not do either, or what TrackPad cannot do
+    for text in ("beam, particle=lead, energy=20000;", "beam, particle=lead, mass=193.7, energy=20000;",
+                 "beam, particle=proton, energy=7000, bv=-1;",
+                 "beam, sequence=s1, particle=proton, energy=7000; beam%s1->bv = -1;",
+                 "beam, particle=proton, energy=7000; beam->energy=450;",
+                 "beam, particle=proton, energy=7000; beam->pc=450;",
+                 "beam, particle=proton, energy=0.5;", "beam, particle=proton, beta=1;")
+        @test_throws ArgumentError read_beam(text)
+    end
+    @test read_beam("beam, particle=proton, energy=7000; beam->ex=1e-9; beam->npart=1e11;").energy == 7.0e12
+    # What it does and is easily overlooked
+    warns(message, text; kw...) = @test_logs (:warn, message) match_mode = :any read_beam(text; kw...)
+    @test_logs read_beam("beam, particle=proton, energy=7000;")
+    warns(r"MASS and CHARGE are ignored", "beam, particle=proton, mass=2.8, charge=2, energy=300;")
+    warns(r"PC ignored", "beam, particle=proton, energy=5, pc=3;")
+    warns(r"without MASS", "beam, particle=ion, charge=79, energy=200;")
+    warns(r"CHARGE without MASS", "beam, particle=proton, energy=20; beam, charge=-1;")
+    @test warns(r"no BEAM for 's1'", "beam, sequence=s2, particle=proton, energy=7000;").energy == 1.0e9
+    @test_logs read_beam("a = 1;"; beam_energy=3.0e9)
+end
+
+@testset "MAD-X cavities do not depend on the charge" begin
+    # TWISS, TRACK and PTC: ΔE = VOLT sin(2π LAG - ωt); CRABCAVITY: Δpx = VOLT sin(2π LAG - ωt)/P0c
+    k = 2pi * 400e6 / 299792458.0
+    for particle in ("particle=proton", "particle=electron", "particle=positron", "particle=antiproton",
+                     "particle=ion, mass=193.7, charge=82"),
+        kind in ("rfcavity", "crabcavity"), lag in (0.0, 0.1, 0.4, 0.75)
+
+        path = write_fixture("beam, $particle, energy=400;\nc: $kind, l=0, volt=2, freq=400, lag=$lag;\nr: line=(c);\n")
+        lattice, beam = read_madx(path)
+        rm(path; force=true)
+        kick(z) = linepass(lattice, SVector(0.0, 0.0, 0.0, 0.0, z, 0.0), beam)[kind == "rfcavity" ? 6 : 2] *
+                  p0c(beam) / 2e6
+        for z in (0.0, 0.01, -0.03)
+            @test kick(z) ≈ sinpi(2lag - k * z / pi) atol = 1e-12
+        end
+    end
+end
+
+@testset "MAD-X rings with a cavity" begin
+    # R55, R56, R65, R66 of one turn from TWISS, RMATRIX in MAD-X 5.09.03
+    ring = """
+    qf: quadrupole, l=0.4, k1=0.6; qd: quadrupole, l=0.4, k1=-0.6;
+    b: sbend, l=1.5, angle=2*pi/16; d: drift, l=0.5;
+    cell: line=(qf, d, b, d, qd, d, b, d); ring: line=(8*cell, c);
+    use, period=ring;
+    """
+    for (beam, cavity, reference) in (
+            ("particle=electron, energy=3", "volt=2, freq=500, lag=0.5",
+             [1.0000000000304037, -18.815353668695156, 0.006986150174517996, 0.8685531136574203]),
+            ("particle=proton, energy=1.5", "volt=0.05, harmon=4, lag=0",
+             [0.9999982704130242, -0.8921940447484352, -1.7939144345980256e-05, 1.000017734815403]),
+            ("particle=proton, gamma=20", "volt=1, harmon=8, lag=0.5",
+             [1.0000000215631673, -18.745468551737993, 5.735802409243522e-05, 0.998924775423204]),
+            ("particle=ion, mass=193.7, charge=82, brho=30", "volt=8, harmon=4, lag=0",
+             [0.999999941573421, -16.891762432400387, -5.646399178819471e-06, 1.0000954360656822]),
+            ("particle=antiproton, pc=20", "volt=1, harmon=8, lag=0.5",
+             [1.0000000177473882, -18.75398387627601, 5.375830759138859e-05, 0.9989917998367199]))
+        path = write_fixture("beam, $beam;\nc: rfcavity, l=0.3, $cavity;\n$ring")
+        lattice, reference_beam = read_madx(path; num_int_steps=20)
+        rm(path; force=true)
+        M = transfer_map(lattice, reference_beam; h=1e-6)
+        @test [M[5, 5], M[5, 6], M[6, 5], M[6, 6]] ≈ reference rtol = 1e-7
+        @test M[6, 5] ≈ reference[3] rtol = 1e-7
+    end
+end
+
 @testset "MAD-X RF phase uses reference charge" begin
     path = write_fixture("""
     beam, particle=electron, energy=9.0;
