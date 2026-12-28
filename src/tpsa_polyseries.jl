@@ -266,7 +266,7 @@ function _getchrom_tpsa(lat::Lattice, beam::Beam{T}, ::Val{:tpsa};
         ξy += D[k] * gy
     end
     # Convert the δE derivative to the requested variable (dδE/dδP = local β).
-    scale = wrt === :deltae ? one(T) : T(_beta_at_deltae(δE, β0))
+    scale = T(_dispersion_scale(δE, β0, wrt))
     return ξx * scale, ξy * scale
 end
 

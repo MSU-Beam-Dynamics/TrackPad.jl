@@ -42,6 +42,15 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   steps per period all fell on nodes of its field: no radiation, and half the focusing. `Nsteps`
   now follows the highest harmonic: by default 10 for each of its periods, and a value that
   gives fewer than 6 is raised. Wigglers with the fundamental alone and at least 6 steps are unchanged.
+- **`fastfindm66_refpts` and `findm66_refpts` took every segment about the initial reference**, so
+  the product of the maps was not that of the line when the trajectory leaves the axis: a
+  corrector or an off-momentum reference followed by a sextupole. The reference now moves along.
+- **`twissPropagate`, and `twissline` with an entrance, returned the dispersion of the entrance
+  unchanged.** They now propagate it. `twissPropagate(tin, M; beta)` takes the `β` of the beam if the
+  dispersion is with respect to `δP`, as `twiss` reports it. `periodicEdwardsTengTwiss` returned
+  zero dispersion and now returns that of the ring.
+- `gettune` converted `reference[6]` from `δP` to `δE` although it is `δE` already: wrong
+  off-momentum tunes for slow beams. For electrons in the GeV range nothing changes.
 - A particle without momentum ended the tracking with a `DomainError` in a `Solenoid` or an
   `LBend`. It is lost now.
 - **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its

@@ -292,6 +292,80 @@ end
     end
 end
 
+@testset "Segment maps follow the reference trajectory" begin
+    beam = Beam(3.0e9)
+    kw = (E0=beam.energy, m0=beam.mass)
+    # the corrector puts the reference off the axis of the sextupole
+    lat = Lattice(AbstractElement[Corrector(0.1, 1e-3, -4e-4), Drift(1.0), Sextupole(0.2, 200.0),
+                                  SBend(0.6, 0.1; rad=1), Drift(0.4), Sextupole(0.2, -90.0)])
+    product(maps) = foldl((M, i) -> maps[:, :, i] * M, axes(maps, 3); init=Matrix{Float64}(I, 6, 6))
+    for (dp, orb) in ((0.0, zeros(6)), (2e-3, zeros(6)), (0.0, [1e-3, 0.0, -5e-4, 2e-4, 0.0, 1e-3])),
+        refpts in ([6], collect(1:6), [2, 3, 3, 6])
+        full = fastfindm66(lat, dp; orb=orb, kw...)
+        maps = fastfindm66_refpts(lat, dp, refpts; orb=orb, kw...)
+        @test abs(full[2, 1]) > 1e-3
+        @test product(maps) ≈ full atol=1e-6
+        @test findm66_refpts(lat, dp, 0, refpts; orb=orb, kw...) == maps
+    end
+end
+
+@testset "Dispersion through twissPropagate and twissline" begin
+    Dx, Dpx, Dy, Dpy = 0.3, 0.2, 0.05, -0.02
+    tin = optics4DUC(optics2D(10.0, 0.3, 0.1, Dx, Dpx), optics2D(8.0, -0.2, 0.2, Dy, Dpy))
+    values(t) = [t.optics_x.eta, t.optics_x.etap, t.optics_y.eta, t.optics_y.etap]
+    drift = [1.0 2.0 0 0; 0 1.0 0 0; 0 0 1.0 2.0; 0 0 0 1.0]
+    @test values(twissPropagate(tin, drift)) ≈ [0.7, 0.2, 0.01, -0.02]
+    electron = Beam(3.0e9)
+    @test values(twissPropagate(tin, transfer_map(Lattice([Drift(2.0)]), electron))) ≈
+          [0.7, 0.2, 0.01, -0.02] atol=1e-9
+
+    # against `twiss`, which propagates its own way, for a beam with β = 0.2, where
+    # the dispersions with respect to δP and δE differ by that factor
+    beam = Beam(kinetic=20e6, mass=M_PROTON, charge=1.0)
+    kw = (E0=beam.energy, m0=beam.mass)
+    lat = Lattice(AbstractElement[Quadrupole(0.3, 1.5), SBend(1.0, 0.3), Drift(0.7),
+                                  SBend(0.8, -0.2), Quadrupole(0.3, -1.5)])
+    for wrt in (:deltap, :deltae), dp in (0.0, 0.01)
+        dE = wrt === :deltae ? dp : deltae_from_deltap(dp, beam.beta)
+        tw = twiss(lat, beam; entrance=tin, wrt=wrt, reference=SVector(0, 0, 0, 0, 0, dE))
+        at(k) = [tw.dx[k], tw.dpx[k], tw.dy[k], tw.dpy[k]]
+        @test values(twissline(tin, lat, dp, 0, 5; wrt=wrt, kw...)) ≈ at(6) rtol=1e-6
+        refpts = [1, 2, 2, 4, 5]
+        out = twissline(tin, lat, dp, 0, refpts; wrt=wrt, kw...)
+        @test all(values(out[i]) ≈ at(refpts[i] + 1) for i in eachindex(refpts)) 
+        @test out[end].optics_x.beta ≈ tw.betax[end] rtol=1e-6
+    end
+    M = transfer_map(lat, beam)
+    @test values(twissPropagate(tin, M)) ≈
+          values(twissline(tin, lat, 0.0, 0, 5; wrt=:deltae, kw...)) rtol=1e-6
+    @test values(twissPropagate(tin, M; beta=beam.beta)) ≈
+          values(twissline(tin, lat, 0.0, 0, 5; kw...)) rtol=1e-6
+
+    # the periodic dispersion returns to itself after a turn
+    ring = Lattice(repeat(AbstractElement[
+        Quadrupole(0.3, 1.2), Drift(0.5), SBend(1.0, 2π / 16), Drift(0.5),
+        Quadrupole(0.3, -1.2), Drift(1.0)], 16); periodic=true)
+    for wrt in (:deltap, :deltae)
+        op = periodicEdwardsTengTwiss(ring, 0.0, 0; wrt=wrt, kw...)
+        tw = twiss(ring, beam; wrt=wrt)
+        @test values(op) ≈ [tw.dx[1], tw.dpx[1], 0, 0] rtol=1e-6
+        @test values(op)[1] > 0.3
+        @test values(twissline(op, ring, 0.0, 0, length(ring); wrt=wrt, kw...)) ≈ values(op) rtol=1e-6
+    end
+end
+
+@testset "gettune takes the reference as stored coordinates" begin
+    # `reference[6]` is δE; it went through the δP → δE conversion once more
+    beam = Beam(kinetic=20e6, mass=M_PROTON, charge=1.0)
+    ring = Lattice(repeat(AbstractElement[Quadrupole(0.5, 1.2), Drift(1.0),
+                                          Quadrupole(0.5, -1.2), Drift(1.0)], 7); periodic=true)
+    for dE in (0.0, 2e-3, -2e-3)
+        ref = SVector(0, 0, 0, 0, 0, dE)
+        tw = twiss(ring, beam; reference=ref)
+        @test collect(gettune(ring, beam; reference=ref)) ≈ mod.([tw.tunex, tw.tuney], 1) atol=1e-7
+    end
+end
+
 @testset "Energy-derivative convention (δP vs δE)" begin
     # Exact inverses, and stable at finite-difference-sized arguments: a naive
     # `sqrt(1 + small) - 1` loses ~8 digits at δ ~ 1e-8 and fails this.
