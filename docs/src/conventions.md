@@ -702,10 +702,10 @@ A directly constructed `RFCavity` defaults to `energy=0`, which intentionally
 disables its kick. Set `energy=beam.energy` and `charge=beam.charge` for direct
 construction. PALS and MAD-X readers set both fields from the reference beam.
 
-PALS/MAD-X phase values expressed in cycles are converted as
-``\ell_{\mathrm{lag}}=\mathrm{phase}\,c/f``. For an electron ring above
-transition, the stable no-acceleration MAD-X setting remains `LAG=0.5` because
-the signed reference charge is included in the kick.
+A PALS phase in cycles is converted as ``\ell_{\mathrm{lag}}=\mathrm{phase}\,c/f``. A MAD-X
+cavity adds ``\mathrm{VOLT}\,\sin(2\pi\,\mathrm{LAG}-\omega t)`` for any charge, which is
+``\ell_{\mathrm{lag}}=(\frac{1}{2}-\mathrm{LAG})\,c/f`` for ``\widehat q>0`` and
+``-\mathrm{LAG}\,c/f`` for ``\widehat q<0``, with ``V=\mathrm{VOLT}/\lvert\widehat q\rvert``.
 
 `LongitudinalRFMap` takes the circumference from the RF, which makes ``h`` periods in the time
 ``C/\beta_0c`` of one turn: ``C=h\beta_0c/f=2\pi h\beta_0/k`` with ``k=2\pi f/c``. With

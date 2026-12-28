@@ -43,6 +43,16 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`write_pals` dropped `philag` of an `RFCavity`**: a cavity with its phase in `philag` came back
   with phase zero, or with that of `lag` alone. The file now has the sum. Files written before from
   such a cavity have to be written again. `philag` without a frequency is an error.
+- **`read_madx` took the wrong beam for many `BEAM` commands.** `MASS`, `CHARGE`, `GAMMA`, `BETA`,
+  `BRHO` and `SEQUENCE` were not read: ions and muons became electrons, and a beam given by `GAMMA`
+  had 1 GeV. `PC` counted before `ENERGY`, a missing `PARTICLE` was an electron instead of a
+  positron, and `PMASS` and the other constants of MAD-X were 0. The beam now follows the rules of
+  MAD-X, checked against 5.09.03. `BV=-1` is an error. A file without `BEAM` gives a warning.
+- **Cavities from MAD-X had the wrong phase**: the kick had the opposite slope for positive charges,
+  so that a stable `LAG` became unstable, and the opposite energy gain for negative ones unless
+  `LAG` was 0 or 0.5. MAD-X does not multiply `VOLT` by the charge, and the imported cavity now has
+  the kick of MAD-X. `HARMON` without `FREQ` was a cavity without a kick. Crab cavities were wrong
+  for negative charges.
 - **The beam-beam kick on ions was too strong by the square of their charge**, 6241 times for
   gold: `beambeam_amplitude`, `StrongGaussianBeam(...; weak_beam)` and PALS `BeamBeam` multiplied
   the classical radius, which contains `q_w²`, by `q_w q_s`. Tracked particles of charge ±1 were

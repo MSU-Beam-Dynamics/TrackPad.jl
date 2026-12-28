@@ -130,6 +130,27 @@ reversed lines (`-line`, `2*line`, `-2*(a, b)`), basic arithmetic, common mathem
 functions, `BEAM`, and `USE`. It does not support `name->attribute`, macros, or commands that
 edit a sequence.
 
+#### The beam
+
+`beam` is the `BEAM` of the sequence that is read, by the rules of MAD-X:
+
+- `PARTICLE` is `POSITRON` (also if it is missing), `ELECTRON`, `PROTON`, `ANTIPROTON`, `POSMUON`,
+  `NEGMUON` or `ION`. `MASS` (GeV) and `CHARGE` count for `ION` and for other names. MAD-X ignores
+  them for a particle it knows, and so does TrackPad, with a warning.
+- The energy comes from the first of `ENERGY` (total), `PC`, `GAMMA`, `BETA` and `BRHO` that is
+  given. For an ion, `MASS` and `ENERGY` are those of the whole ion, in MAD-X as in
+  [`Beam`](@ref TrackPad.Beam).
+- `BEAM, SEQUENCE=name` counts for that sequence and the plain `BEAM` for all others. A later
+  `BEAM` changes what it names and keeps the rest. `EMASS`, `PMASS`, `NMASS`, `MUMASS` and
+  `CLIGHT` can be used in expressions.
+- `BV=-1` is an error, and so is `beam->energy=...` without a `BEAM` after it: MAD-X then changes
+  that one number and leaves momentum and `GAMMA` as they were. With `strict=false` both are
+  warnings.
+- Emittances, bunch length and intensity are not part of a `Beam` and are not read.
+
+The keywords `beam_energy` (total, eV), `mass` (eV) and `charge` replace the values of the file.
+A file without a `BEAM` gives a 1 GeV electron and a warning.
+
 The line of the last `USE` is read, or the one named by `sequence`. A file without `USE` must
 have a single line that is not part of another.
 
@@ -172,21 +193,26 @@ component (with which MAD-X can bend the reference orbit), are an error with
 | `K1`, `K2`, `K3` | m^-2 and higher | named strength | same normalization |
 | `ANGLE`, `E1`, `E2` | rad | bend fields | rad |
 | `HGAP` | half-gap [m] | `gap` | full gap [m] |
-| `VOLT` | MV | `volt` | V |
+| `VOLT` | MV | `volt` | V, divided by the charge number |
 | `FREQ` | MHz | `freq` | Hz |
-| `LAG` | cycles | `lag` | `LAG*c/freq` [m] |
+| `HARMON` without `FREQ` | | `freq` | `HARMON` times the revolution frequency [Hz] |
+| `LAG` | cycles | `lag` | `(1/2-LAG)*c/freq` for positive, `-LAG*c/freq` for negative charge [m] |
 | `ENERGY` | GeV | `Beam.energy` | total energy [eV] |
 | `PC` | GeV | `Beam(pc=...)` | momentum ``P_0c`` [eV] |
+| `BRHO` | T m | `Beam(pc=...)` | `BRHO*c*abs(charge)` [eV] |
+| `MASS` | GeV | `Beam.mass` | eV |
 
-The RF conversion includes the signed reference charge. For an electron ring
-above transition, MAD-X `LAG=0.5` remains the stable no-acceleration setting.
+A MAD-X cavity adds ``\mathrm{VOLT}\,\sin(2\pi\,\mathrm{LAG}-\omega t)`` whatever the charge of the
+particle. TrackPad's `RFCavity` multiplies `volt` by the charge and its phase runs the other way,
+so `volt` and `lag` are chosen to give the same kick. `LAG=0.5` is the stable setting without
+acceleration above transition for every particle, and an ion with `CHARGE=82` gains `VOLT`, not 82
+times as much. A `CRABCAVITY` is treated alike.
 
 ### MAD-X Limits
 
-TrackPad does not implement full MAD-X placement or language semantics. In
-particular, it does not reconstruct drifts from arbitrary `AT` positions or
-support complete `REFER`, `FROM`, `CALL`, macro, include, deferred-expression,
-table, or reversed-line behavior. Use MAD-X/cpymad or another complete parser
+TrackPad does not implement the full MAD-X language. In particular, `CALL`, macros and
+tables are skipped, the conditions of `IF` and `WHILE` are not evaluated, and an expression is evaluated where it stands, not again
+when a variable changes. Use MAD-X/cpymad or another complete parser
 to produce one ordered path for production models that require these features.
 
 For cross-code validation, read the MAD-X model with [`read_madx`](@ref), run
