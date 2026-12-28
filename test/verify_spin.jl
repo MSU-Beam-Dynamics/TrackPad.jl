@@ -168,6 +168,16 @@ end
                                                     deltae_from_deltap(1e-3, beam.beta)), beam)
         @test norm(R - rows(reference), Inf) < 2e-8
     end
+    # A fifth harmonic is as accurate as the fundamental. Ten steps per period, of which it has
+    # five, saw nothing of its field but the nodes.
+    harmonic(h; kw...) = Wiggler(1.0; lw=0.1, Bmax=1.5, By=[1.0, 1, 0, h, h, 0], energy=3e9, kw...)
+    through(w) = spin_map(Lattice([w]), SVector(1e-3, 2e-4, 1.5e-3, -1e-4, 0.0, 1e-3), Beam(3e9))[2]
+    for h in (1, 5)
+        exact = through(harmonic(h; Nsteps=80h))
+        @test abs(exact[3, 2]) > 2e-4
+        @test norm(through(harmonic(h)) - exact, Inf) < 1e-6
+        @test norm(through(harmonic(h; Nsteps=2)) - exact, Inf) < 1e-5
+    end
 end
 
 @testset "Magnets against the Thomas-BMT equation" begin
@@ -689,6 +699,23 @@ end
     lost = [1e-3 0 0 0 0 0; NaN 0 0 0 0 0]
     _, s = track_spin!(lost, [0 1.0 0; 0 1.0 0], GPULattice(ring, beam; dtype=Float64))
     @test all(isnan, s[2, :]) && !any(isnan, s[1, :])
+    # The first particle passes |x| = 1 and is back on the axis at the end. The others are
+    # outside the limits or have hardly any momentum; the cavity stops some of them.
+    away = AbstractElement[Corrector(0.0, 0.5, 0.0), Drift(3.0), Corrector(0.0, -1.0, 0.0), Drift(3.0),
+                           Corrector(0.0, 0.5, 0.0)]
+    slow = Beam(kinetic=20e6, mass=M_PROTON, charge=1.0)
+    stopping = AbstractElement[RFCavity(0.2, 2e7, 5e8; energy=slow.energy), Solenoid(0.2, 0.5), Drift(0.5)]
+    wild(x, spread) = [1e-3 0 0 0 0 0; 0 0 0 0 0 -0.21;
+                       [(j == 1 ? x : 0.0) + spread[j] * sin(7i + 3j^2) for i in 1:300, j in 1:6]]
+    for (elements, b, coords) in ((away, beam, wild(-0.8, (0.3, 0.02, 0.3, 0.02, 0.1, 0.01))),
+                                  (stopping, slow, wild(0.0, (0.1, 0.05, 0.1, 0.05, 1.0, 0.1))))
+        line = Lattice(elements)
+        c, s = track_spin!(copy(coords), repeat([0.0 0.6 0.8], 302), GPULattice(line, b; dtype=Float64))
+        c1, s1 = track_spin(line, coords, repeat([0.0 0.6 0.8], 302), b)
+        @test isnan.(c) == isnan.(c1) && isnan.(s) == isnan.(s1)
+        @test all(isnan, s[elements === away ? 1 : 2, :]) && 20 < count(!isnan, s[:, 1]) < 290
+        @test maximum(abs, filter(!isnan, s - s1)) < 1e-10
+    end
 
     on_orbit = closed_orbit_spin(base, beam)
     points = on_orbit.orbit[1:1, :] .+ [1e-3 0 1e-3 0 0 0; 5e-4 0 -5e-4 1e-4 0 0; 0 0 0 0 0 0]

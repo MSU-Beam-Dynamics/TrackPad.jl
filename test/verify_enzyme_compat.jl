@@ -183,3 +183,17 @@ end
         method=:nested_forward,
     )
 end
+
+@testset "The Jacobian of a lost particle is NaN" begin
+    beam = Beam(3e9)
+    # the first particle passes |x| = 1 in the first drift and returns to the axis
+    lat = Lattice(AbstractElement[Corrector(0.0, 0.5, 0.0), Drift(3.0), Corrector(0.0, -1.0, 0.0),
+                                  Drift(3.0), Corrector(0.0, 0.5, 0.0)])
+    gl = GPULattice(lat, beam; dtype=Float64)
+    coordinates = [1e-3 0 0 0 0 0; -0.9 0 0 0 0 0]
+    jacobian = batch_jacobian!(zeros(2, 6, 6), coordinates, gl)
+    @test all(isnan, jacobian[1, :, :])
+    @test jacobian[2, :, :] ≈ transfer_map(lat, beam; reference=SVector{6}(coordinates[2, :])) atol=1e-6
+    hessian = batch_hessian!(zeros(2, 6, 6, 6), coordinates, gl)
+    @test all(isnan, hessian[1, :, :, :]) && all(isfinite, hessian[2, :, :, :])
+end

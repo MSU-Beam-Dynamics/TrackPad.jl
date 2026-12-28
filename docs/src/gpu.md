@@ -370,14 +370,18 @@ from CPU evaluation.
 
 ### Lost Particles
 
-A particle is considered lost when its normalized longitudinal momentum
-``\pi_s^2\le0``.
-On GPU, lost particles accumulate `Inf` or `NaN` coordinates that propagate
-naturally through subsequent elements.  Check for lost particles with:
+The kernels apply the coordinate limits of the
+[loss convention](@ref loss_convention) after every element, as `track!` does on
+the CPU, and a particle without longitudinal momentum, ``\pi_s^2\le0``, is lost
+too. All six coordinates of a lost particle are `NaN`, in tracking and in
+parameter sweeps:
 
 ```julia
-lost = vec(any(x -> !isfinite(x), Array(coords); dims = 2))
+lost = isnan.(Array(coords)[:, 1])
 ```
+
+A particle within rounding of a limit can be kept on one device and lost on
+another, above all in `Float32`.
 
 ---
 

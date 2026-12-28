@@ -90,7 +90,8 @@ Compute the tracking Jacobian for every row of `coordinates`.
 Both arrays must use the same scalar type and backend as `gl`.
 
 The implementation uses six Enzyme forward-mode passes, one for each initial
-phase-space coordinate.
+phase-space coordinate. The Jacobian of a lost particle is `NaN`, like its
+coordinates.
 """
 function TrackPad.batch_jacobian!(
     jacobian::AbstractArray{T,3},
@@ -120,7 +121,8 @@ function TrackPad.batch_jacobian!(
             Enzyme.Const(nturns),
         )
 
-        @views jacobian[:, :, input_coordinate] .= tangent
+        # The NaN of a lost particle is a constant, whose derivative would be 0.
+        @views jacobian[:, :, input_coordinate] .= ifelse.(isnan.(primal), T(NaN), tangent)
     end
     return jacobian
 end

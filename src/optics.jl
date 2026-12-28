@@ -302,26 +302,44 @@ end
 end
 
 """
-    twissPropagate(tin, M)
+    twissPropagate(tin, M; beta=1)
 
-Propagate uncoupled optics through a 4x4 or 6x6 transfer map.
+Propagate uncoupled optics through a 4x4 or 6x6 transfer map: the Twiss
+functions by the diagonal 2x2 blocks, and the dispersion `D = (Dx, Dx', Dy, Dy')`
+by
+
+    D_out = M[1:4, 1:4] * D + beta * M[1:4, 6]
+
+A map without a sixth column has no source of dispersion, so only the first term
+is left.
+
+The sixth column of a TrackPad map is the response to `δE = (E-E0)/(P0*c)`, and
+with `beta = 1` the dispersion is the derivative with respect to `δE` as well.
+`twiss`, `twissring` and `twissline` report it with respect to `δP` by default;
+to propagate that one, pass the `beta` of the reference particle (`beam.beta`),
+since `dδE/dδP = β`. For ultra-relativistic beams the two are the same.
 """
-function twissPropagate(tin::optics4DUC{T}, M::AbstractMatrix{T}) where T
+function twissPropagate(tin::optics4DUC{T}, M::AbstractMatrix{T}; beta::Real=one(T)) where T
     size(M, 1) >= 4 && size(M, 2) >= 4 || throw(ArgumentError("M must be at least 4x4"))
     bx2, ax2, dmx = _propagate_twiss(tin.optics_x.beta, tin.optics_x.alpha, @view M[1:2, 1:2])
     by2, ay2, dmy = _propagate_twiss(tin.optics_y.beta, tin.optics_y.alpha, @view M[3:4, 3:4])
-    ox = optics2D(bx2, ax2, tin.optics_x.phase + dmx, tin.optics_x.eta, tin.optics_x.etap)
-    oy = optics2D(by2, ay2, tin.optics_y.phase + dmy, tin.optics_y.eta, tin.optics_y.etap)
+    D = SVector{4,T}(tin.optics_x.eta, tin.optics_x.etap, tin.optics_y.eta, tin.optics_y.etap)
+    D = SMatrix{4,4,T}(@view M[1:4, 1:4]) * D
+    if size(M, 2) >= 6
+        D += T(beta) * SVector{4,T}(M[1, 6], M[2, 6], M[3, 6], M[4, 6])
+    end
+    ox = optics2D(bx2, ax2, tin.optics_x.phase + dmx, D[1], D[2])
+    oy = optics2D(by2, ay2, tin.optics_y.phase + dmy, D[3], D[4])
     return optics4DUC(ox, oy)
 end
 
-function twissPropagate(tin::optics4DUC, M::AbstractMatrix)
+function twissPropagate(tin::optics4DUC, M::AbstractMatrix; beta::Real=1)
     T = promote_type(typeof(tin.optics_x.beta), eltype(M))
     tin_T = optics4DUC(
         optics2D(T(tin.optics_x.beta), T(tin.optics_x.alpha), T(tin.optics_x.phase), T(tin.optics_x.eta), T(tin.optics_x.etap)),
         optics2D(T(tin.optics_y.beta), T(tin.optics_y.alpha), T(tin.optics_y.phase), T(tin.optics_y.eta), T(tin.optics_y.etap)),
     )
-    return twissPropagate(tin_T, Matrix{T}(M))
+    return twissPropagate(tin_T, Matrix{T}(M); beta=beta)
 end
 
 """
@@ -374,6 +392,9 @@ end
 
 Return 6x6 segment maps at each reference point index. `h` is the full
 positive-to-negative perturbation separation.
+
+Each map is taken about the trajectory that starts at `orb` (and `dp`) at the
+beginning of the lattice, so their product is the map of [`fastfindm66`](@ref).
 """
 function fastfindm66_refpts(lat_in, dp::Real, refpts::AbstractVector{<:Integer};
                             E0::Real=3.0e9,
@@ -381,7 +402,8 @@ function fastfindm66_refpts(lat_in, dp::Real, refpts::AbstractVector{<:Integer};
                             orb::AbstractVector=zeros(6),
                             h::Real=3e-8,
                             wrt::Symbol=:deltap)
-    lat = _as_lattice(lat_in)
+    # The magnets do not radiate in a map, and the reference follows the same magnets.
+    lat = _without_radiation(_as_lattice(lat_in))
     _validate_refpts(refpts, length(lat))
     beam = _beam_from_energy_mass(E0, m0)
     T = typeof(beam.energy)
@@ -393,6 +415,7 @@ function fastfindm66_refpts(lat_in, dp::Real, refpts::AbstractVector{<:Integer};
         seg = prev == 0 ? lat.elements[1:rp] : lat.elements[prev+1:rp]
         seg_lat = Lattice(seg)
         maps[:, :, i] = transfer_map(seg_lat, beam; reference=ref, h=T(h) / 2)
+        ref = linepass(seg_lat, ref, beam)
         prev = rp
     end
     return maps
@@ -435,8 +458,7 @@ function gettune(lat::Lattice, beam::Beam{T};
                  reference::SVector{6,T}=zero(SVector{6,T}),
                  h::T=T(3e-8)) where T
     _require_periodic(lat, "gettune")
-    M = findm66(lat, reference[6], 0; E0=beam.energy, m0=beam.mass, orb=collect(reference), h=h)
-    return _tune_from_map(M)
+    return _tune_from_map(transfer_map(lat, beam; reference=reference, h=h / 2))
 end
 
 function _unwrap_tune_delta(q1::T, q0::T) where T
@@ -488,6 +510,17 @@ end
 @inline function _beta_at_deltae(δE::Real, β0::Real)
     δP = deltap_from_deltae(δE, β0)
     return (one(δP) + δP) / (inv(β0) + δE)
+end
+
+# Factor from a dispersion with respect to δE, the variable of the maps, to one
+# with respect to the interface variable `wrt`, at the stored coordinate δE.
+@inline _dispersion_scale(δE::Real, β0::Real, wrt::Symbol) =
+    _check_wrt(wrt) === :deltap ? _beta_at_deltae(δE, β0) : one(δE)
+
+# The same for a line entered on the axis at the interface offset `dp`.
+function _line_dispersion_scale(dp::Real, E0::Real, m0::Real, wrt::Symbol)
+    β0 = _beam_from_energy_mass(E0, m0).beta
+    return _dispersion_scale(_deltae_input(dp, β0, wrt), β0, wrt)
 end
 
 # ── Optics building blocks, dispatched on the map method ──────────────────────
@@ -922,7 +955,7 @@ function twiss(lat::Lattice, beam::Beam{T};
     mth = Val(method)
     β0 = beam.beta
     δE = reference[6]
-    scale = wrt === :deltap ? T(_beta_at_deltae(δE, β0)) : one(T)
+    scale = T(_dispersion_scale(δE, β0, wrt))
 
     sampled_lat = if sample_integrator_steps || max_step !== nothing || slices > 1
         refine_lattice(lat; sample_integrator_steps, max_step, slices)
@@ -1258,7 +1291,8 @@ end
 """
     periodicEdwardsTengTwiss(seq_or_lat, dp, order; E0=3e9, m0=M_ELECTRON, orb=zeros(6), h=3e-8)
 
-JuTrack-style periodic optics interface (uncoupled 4D projection).
+JuTrack-style periodic optics interface (uncoupled 4D projection), with the
+periodic dispersion with respect to `δP`, or `δE` for `wrt=:deltae`.
 """
 function periodicEdwardsTengTwiss(lat_in, dp::Real, order::Integer;
                                   E0::Real=3.0e9,
@@ -1270,7 +1304,12 @@ function periodicEdwardsTengTwiss(lat_in, dp::Real, order::Integer;
     M = findm66(lat_in, dp, order; E0=E0, m0=m0, orb=orb, h=h, wrt=wrt)
     bx, ax, _, _ = _twiss_from_2x2(@view M[1:2, 1:2])
     by, ay, _, _ = _twiss_from_2x2(@view M[3:4, 3:4])
-    return optics4DUC(bx, ax, by, ay)
+    T = eltype(M)
+    beam = _beam_from_energy_mass(E0, m0)
+    δE = _reference6(T, dp, orb, beam.beta, wrt)[6]
+    D = _dispersion_scale(δE, beam.beta, wrt) .* ((I - @view(M[1:4, 1:4])) \ @view(M[1:4, 6]))
+    return optics4DUC(optics2D(bx, ax, zero(T), D[1], D[2]),
+                      optics2D(by, ay, zero(T), D[3], D[4]))
 end
 
 """
@@ -1323,7 +1362,9 @@ end
 """
     twissline(tin, seq_or_lat, dp, order, endindex; E0=3e9, m0=M_ELECTRON, h=3e-8)
 
-JuTrack-style optics propagation through the first `endindex` elements.
+JuTrack-style optics propagation through the first `endindex` elements. The
+dispersion of `tin` and of the result is with respect to `δP`, or `δE` for
+`wrt=:deltae`.
 """
 function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, endindex::Integer;
                    E0::Real=3.0e9,
@@ -1334,13 +1375,14 @@ function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, endindex::
     1 <= endindex <= length(lat) || throw(ArgumentError("endindex must be in [1, $(length(lat))]"))
     used = Lattice(lat.elements[1:endindex])
     M = findm66(used, dp, order; E0=E0, m0=m0, h=h, wrt=wrt)
-    return twissPropagate(tin, M)
+    return twissPropagate(tin, M; beta=_line_dispersion_scale(dp, E0, m0, wrt))
 end
 
 """
     twissline(tin, seq_or_lat, dp, order, refpts; E0=3e9, m0=M_ELECTRON, h=3e-8)
 
-JuTrack-style optics propagation at specified reference points.
+JuTrack-style optics propagation at specified reference points. The dispersion
+of `tin` and of the results is with respect to `δP`, or `δE` for `wrt=:deltae`.
 """
 function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, refpts::AbstractVector{<:Integer};
                    E0::Real=3.0e9,
@@ -1352,8 +1394,9 @@ function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, refpts::Ab
     Mlist = findm66_refpts(lat, dp, order, refpts; E0=E0, m0=m0, h=h, wrt=wrt)
     out = Vector{typeof(tin)}(undef, length(refpts))
     cur = tin
+    scale = _line_dispersion_scale(dp, E0, m0, wrt)
     for i in eachindex(refpts)
-        cur = twissPropagate(cur, @view Mlist[:, :, i])
+        cur = twissPropagate(cur, @view(Mlist[:, :, i]); beta=scale)
         out[i] = cur
     end
     return out

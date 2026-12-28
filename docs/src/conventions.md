@@ -361,7 +361,8 @@ synchro-beam mapping: slice `i` meets a weak particle of coordinate `z` at
 `s* = (z - zslice_center[i])/2` from the IP (both `z` and `zslice_center`
 positive toward the head of their bunch), with drift–kick–drift-back in the
 transverse plane, constant beam size along the bunch (no hourglass) and no
-energy update. TPSA maps support round strong beams only.
+energy update. TPSA maps support round strong beams only, at any separation of
+the two beams.
 
 The following specialized paths remain approximations or require a separate
 model-specific normalization audit:
@@ -728,11 +729,13 @@ tracked ring, for protons of 20 MeV (``\beta_0=0.20``) and 1 GeV and electrons o
 Two mechanisms mark a particle lost.
 
 *Global safety limits.* For real-valued coordinates `check_lost(r)` is `true`
-when ``x`` or ``y`` is `NaN`, ``\lvert x\rvert`` or ``\lvert y\rvert`` exceeds
+when a transverse coordinate is `NaN`, ``\lvert x\rvert`` or ``\lvert y\rvert`` exceeds
 ``1\,\mathrm{m}``, or ``\lvert p_x\rvert`` or ``\lvert p_y\rvert`` exceeds
 ``1``. Kernels also return `NaN` coordinates when ``\pi_s^2\le0`` (a particle
 that cannot propagate forward). For non-`Real` coordinates — TPSA series, dual
-numbers — `check_lost` is always `false`.
+numbers — `check_lost` is always `false`. The limits are tested after every
+element, on the CPU and in the packed kernels, so a particle that leaves them and
+comes back before the end of the line is lost.
 
 *Element apertures.* `r_apertures` (rectangular) and `e_apertures` (elliptical)
 are tested after each element in every tracking path when set.
@@ -745,7 +748,9 @@ How a loss is reported depends on the path:
 | `linepass` (scalar, JuTrack-compatible) | returns immediately; an aperture loss returns `NaN`, a coordinate-limit loss the coordinates the particle held |
 | `linepass!` (matrix, JuTrack-compatible) | integer flag `1` in `lost_flags`; an aperture loss keeps the evolved coordinates |
 
-A TPSA map is always computed as if the apertures were absent.
+A TPSA map is always computed as if the apertures were absent. The Jacobian and
+the Hessian that `batch_jacobian!` and `batch_hessian!` return for a lost particle
+are `NaN`.
 
 ## Optics and Finite Differences
 
@@ -904,6 +909,9 @@ Behaviours that follow JuTrack and are worth knowing:
 - Wiggler harmonics must contain complete six-value blocks with nonzero
   denominator wave-vectors (``k_x,k_z\neq0`` for `Bx` blocks, ``k_y,k_z\neq0``
   for `By` blocks); invalid tables are rejected at construction.
+- `Nsteps` of a `Wiggler` counts the steps in a period `lw`, and follows
+  the highest harmonic ``\lvert k_z/k_w\rvert``: 10 for each of its periods by
+  default, and never fewer than 6.
 
 ## Time Dependence
 

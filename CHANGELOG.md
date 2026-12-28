@@ -36,6 +36,36 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **TPSA maps of a round beam-beam kick were wrong beyond a separation of 5σ**: the power series
+  of the field about zero loses all its digits there, and the focusing was off by 2000 times at
+  6σ and by 10¹³ at 8σ. `twiss` and the other optics with `method=:tpsa`, the default, were
+  wrong for long-range encounters; tracking was not. The field is now expanded about the position
+  of the reference particle, exact at any separation and order.
+- **Packed `GPULattice` tracking did not lose particles.** `track!`, `batch_linepass!` and
+  `param_sweep_linepass!` never applied the coordinate limits, although the manual said so, and
+  returned finite coordinates for particles that `track!` on a `Lattice` returns as `NaN`. The
+  limits now apply after every element. Repeat dynamic aperture and survival studies
+  made with a `GPULattice`. A stopped particle is lost as well, where the kernel kept it or,
+  on the CPU backend, ended with a `DomainError`. `batch_jacobian!` and `batch_hessian!` return
+  `NaN` for a lost particle.
+- **Wrong array shapes were not noticed**: `linepass!` with a matrix that is not `N x 6` or too few
+  `lost_flags`, and `track!` with a `GPULattice`, read and wrote outside the arrays, which could
+  crash Julia. They are an `ArgumentError` now.
+- **Wigglers with a high harmonic were tracked with too few steps.** With a 5th harmonic, the 10
+  steps per period all fell on nodes of its field: no radiation, and half the focusing. `Nsteps`
+  now follows the highest harmonic: by default 10 for each of its periods, and a value that
+  gives fewer than 6 is raised. Wigglers with the fundamental alone and at least 6 steps are unchanged.
+- **`fastfindm66_refpts` and `findm66_refpts` took every segment about the initial reference**, so
+  the product of the maps was not that of the line when the trajectory leaves the axis: a
+  corrector or an off-momentum reference followed by a sextupole. The reference now moves along.
+- **`twissPropagate`, and `twissline` with an entrance, returned the dispersion of the entrance
+  unchanged.** They now propagate it. `twissPropagate(tin, M; beta)` takes the `β` of the beam if the
+  dispersion is with respect to `δP`, as `twiss` reports it. `periodicEdwardsTengTwiss` returned
+  zero dispersion and now returns that of the ring.
+- `gettune` converted `reference[6]` from `δP` to `δE` although it is `δE` already: wrong
+  off-momentum tunes for slow beams. For electrons in the GeV range nothing changes.
+- A particle without momentum ended the tracking with a `DomainError` in a `Solenoid` or an
+  `LBend`. It is lost now.
 - **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its
   entrance and kicked in the middle. The phase is now that of the middle, as in `RFCavity`
   and `AccelCavity`. For 5 MV at 400 MHz and 0.4 m the error of the symplectic condition was

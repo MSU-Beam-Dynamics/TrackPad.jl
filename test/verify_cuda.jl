@@ -123,6 +123,21 @@ end
     end
 end
 
+@testset "CUDA loses the particles the CPU loses" begin
+    for T in (Float32, Float64), beam in (Beam(3e9), Beam(kinetic=20e6, mass=M_PROTON, charge=1.0))
+        for elements in (returning_line(T), supported_gpu_elements(T, T(beam.energy)))
+            lat = Lattice(AbstractElement[elements...]; periodic=true)
+            coords = extreme_coordinates(T, 2000)
+            expected = track!(copy(coords), GPULattice(lat, beam; dtype=T); nturns=2)
+            device = CUDA.CuArray(coords)
+            CUDA.@sync track!(device, gpu_adapt(lat, beam, CUDA.CUDABackend(); dtype=T); nturns=2)
+            # a particle within rounding of a limit may fall on either side
+            @test count(isnan.(Array(device)) .!= isnan.(expected)) <= (T === Float32 ? 12 : 0)
+            @test any(isnan, expected) && !all(isnan, expected)
+        end
+    end
+end
+
 @testset "CUDA beam-beam" begin
     beam = Beam(3e9)
     # both signs of y, and both aspect ratios: wide, tall and round

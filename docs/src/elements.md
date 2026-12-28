@@ -332,6 +332,8 @@ inert, mirroring JuTrack. Wiggler harmonics use complete six-value blocks;
 vertical-field (`Bx`) blocks require nonzero ``k_x`` and ``k_z``, while
 horizontal-field (`By`) blocks require nonzero ``k_y`` and ``k_z``. Invalid
 blocks are rejected during construction rather than allowed to produce NaNs.
+The integration steps follow the highest harmonic; see `Nsteps` of
+[`Wiggler`](@ref).
 
 ```@docs
 LongitudinalRLCWake

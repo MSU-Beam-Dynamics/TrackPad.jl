@@ -24,9 +24,67 @@
 
 # ── StrongThinGaussianBeam / StrongGaussianBeam ──
 # The Bassetti-Erskine field needs the Faddeeva function of a complex series and
-# ordered comparisons, neither of which CTPS provides. Round beams use the
-# everywhere-convergent power series in r^2/(2σ^2) from the core (no division by
-# r^2, so the on-axis reference orbit is fine); elliptical beams are rejected.
+# ordered comparisons, neither of which CTPS provides. The field of a round beam
+# is `2 (1 - e^{-u})/r^2 = g(u)/σ^2` times (x, y), with `u = r^2/(2σ^2)` and
+# `g(u) = (1 - e^{-u})/u`, an entire function: its Taylor series about the
+# reference value of `u` is exact to the order of the coordinates at any
+# separation of the beams, and there is no division by `r^2` on the axis.
+# Elliptical beams are rejected.
+
+"""
+    _round_field_taylor(u0, order) -> coefficients c[1:order+1]
+
+`c[n+1] = g⁽ⁿ⁾(u0)/n!` for `g(u) = (1 - e^{-u})/u = ∫₀¹ e^{-ut} dt`, `u0 >= 0`.
+
+With `I_n = ∫₀¹ tⁿ e^{-u0 t} dt`, `c[n+1] = (-1)ⁿ I_n/n!`, and
+`n I_{n-1} = u0 I_n + e^{-u0}`. That recursion is used in the direction in which
+it does not cancel: downward from `I_order` for small `u0`, where `I_order` is a
+sum of positive terms, and upward from `I_0` otherwise. (The Maclaurin series of
+`g`, evaluated at `u0`, cancels: it lost all digits beyond a separation of 5σ.)
+"""
+function _round_field_taylor(u0::T, order::Int) where T
+    c = Vector{T}(undef, order + 1)
+    decay = exp(-u0)
+    if u0 <= order + 1
+        term = one(T) / (order + 1)
+        total = term
+        k = 1
+        while term > eps(T) * total
+            term *= u0 / (order + 1 + k)
+            total += term
+            k += 1
+        end
+        c[order + 1] = decay * total
+        for n in order:-1:1
+            c[n] = (u0 * c[n + 1] + decay) / n
+        end
+    else
+        c[1] = -expm1(-u0) / u0
+        for n in 1:order
+            c[n + 1] = (n * c[n] - decay) / u0
+        end
+    end
+    factor = one(T)
+    for n in 1:order
+        factor /= -n
+        c[n + 1] *= factor
+    end
+    return c
+end
+
+function _round_beam_field_tpsa(x::CTPS{T}, y::CTPS{T}, sigma2::T) where T
+    u = (x * x + y * y) / (2 * sigma2)
+    u0 = cst(u)
+    c = _round_field_taylor(u0, u.desc.order)
+    # Horner in the part of `u` without a constant term.
+    du = u - u0
+    g = CTPS(c[end])
+    for n in (length(c) - 1):-1:1
+        g = g * du + c[n]
+    end
+    g = g / sigma2
+    return g * x, g * y
+end
 
 @inline function _tpsa_beam_field(x, y, sigmax::T, sigmay::T, what::AbstractString) where T
     sx2 = sigmax * sigmax
@@ -35,7 +93,7 @@
         "$what TPSA map: only round strong beams (rmssizex == rmssizey) have a " *
         "series form of the beam-beam kick; the elliptical Bassetti-Erskine field " *
         "needs the Faddeeva function of a complex series, which PolySeries does not provide."))
-    return _round_beam_field_series(x, y, (sx2 + sy2) / 2)
+    return _round_beam_field_tpsa(x, y, (sx2 + sy2) / 2)
 end
 
 function pass!(elem::StrongThinGaussianBeam{T,N}, r::SVector{6,CTPS{T}}, beti::T) where {T,N}
@@ -194,7 +252,7 @@ function _getchrom_tpsa(lat::Lattice, beam::Beam{T}, ::Val{:tpsa};
         ξy += D[k] * gy
     end
     # Convert the δE derivative to the requested variable (dδE/dδP = local β).
-    scale = wrt === :deltae ? one(T) : T(_beta_at_deltae(δE, β0))
+    scale = T(_dispersion_scale(δE, β0, wrt))
     return ξx * scale, ξy * scale
 end
 

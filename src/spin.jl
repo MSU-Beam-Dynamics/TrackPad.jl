@@ -693,11 +693,15 @@ fields add `across` times the deflection `Δp⊥/p`, and a rotation about `s` by
     u0, u1 = p0 / (γ0 + one(T)), p1 / (γ1 + one(T))   # tanh(η/2)
     du = 2 * sc.betagamma * gain / ((γ0 + one(T)) * (γ1 + one(T)) * (u0 + u1))
     w = du / (one(T) - u0 * u1)                       # tanh(Δη/2)
-    f = sc.betagamma * (sc.anomaly * log((one(T) + w) / (one(T) - w)) + du)
+    f = sc.betagamma * (sc.anomaly * _positive_log((one(T) + w) / (one(T) - w)) + du)
     g = across * 2 * sc.betagamma / (p0 + p1)
     return _rotate(q, (f * py - g * dpy, g * dpx - f * px,
                        -along * (sc.betagamma * dpx * sc.betagamma * py - sc.betagamma * dpy * sc.betagamma * px)))
 end
+
+# The logarithm of a negative number is an error; a particle that the cavity stops is lost instead.
+@inline _positive_log(x::Real) = x > zero(x) ? log(x) : oftype(x, NaN)
+@inline _positive_log(x) = log(x)
 
 # Energy of the reference particle that `AccelCavity` takes out of δE.
 @inline _reference_gain(elem::AbstractCavity, sc::SpinContext{T}) where T = zero(T)
@@ -1402,8 +1406,8 @@ function _for_polarization(elem::_SLICED_BEND, aγ)
     return _replace_element_fields(elem, (num_int_steps=n, rad=0))
 end
 _for_polarization(elem::Wiggler, aγ) = Wiggler(elem.L; name=elem.name, lw=elem.lw, Bmax=elem.Bmax,
-    Nsteps=max(elem.Nsteps, 40), By=elem.By, Bx=elem.Bx, energy=elem.energy, mass=elem.mass,
-    charge=elem.charge, t1=elem.t1, t2=elem.t2, r1=elem.r1, r2=elem.r2)
+    Nsteps=max(elem.Nsteps, _wiggler_steps(elem.By, elem.Bx, 40)), By=elem.By, Bx=elem.Bx,
+    energy=elem.energy, mass=elem.mass, charge=elem.charge, t1=elem.t1, t2=elem.t2, r1=elem.r1, r2=elem.r2)
 # The orbit in an `LBend` is one matrix; `SBend` with its field can be sampled inside.
 function _for_polarization(elem::LBend, aγ)
     h = elem.angle / elem.L

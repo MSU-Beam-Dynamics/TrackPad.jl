@@ -652,7 +652,7 @@ Track multiple particles through a lattice (in-place, mutating version).
 - `coords`: Nparticles × 6 matrix of coordinates (mutated in-place)
 - `lat`: Lattice to track through
 - `beam`: Beam parameters
-- `lost_flags`: Vector of lost flags (0=alive, 1=lost)
+- `lost_flags`: Vector of lost flags (0=alive, 1=lost), one per particle
 
 # Note
 This function provides JuTrack-compatible interface for multi-particle tracking.
@@ -660,8 +660,27 @@ This function provides JuTrack-compatible interface for multi-particle tracking.
 function linepass!(coords::Matrix{T}, lat::Lattice, beam::Beam,
                    lost_flags::AbstractVector; time::Real=zero(T), turn::Integer=0,
                    radiation_seed::Integer=0) where T
+    _check_bunch(coords, "linepass!")
+    _check_flags(lost_flags, size(coords, 1), "linepass!", "lost_flags")
     return _linepass_core!(coords, lat, beam, lost_flags; time=time, turn=turn,
                            radiation_seed=radiation_seed)
+end
+
+# The tracking loops and kernels index `coords` and the flags `@inbounds`, so
+# every public entry checks their shape first.
+@inline function _check_bunch(coords::AbstractMatrix, what::AbstractString)
+    Base.require_one_based_indexing(coords)
+    size(coords, 2) == 6 ||
+        throw(ArgumentError("$what: coords must be an N x 6 matrix, got $(size(coords))"))
+    return nothing
+end
+
+@inline function _check_flags(flags::AbstractVector, n::Integer, what::AbstractString,
+                              name::AbstractString)
+    Base.require_one_based_indexing(flags)
+    length(flags) == n || throw(ArgumentError(
+        "$what: $name must have one entry per particle (got $(length(flags)) for $n)"))
+    return nothing
 end
 
 # One pass of the whole bunch, shared by `linepass!` and the serial path of
@@ -827,10 +846,8 @@ function track!(coords::Matrix{T}, lat::Lattice, beam::Beam=Beam(1.0e9);
     _check_nturns(lat, nturns, "track!")
     slots = _observation_slots(lat, observe, observed, nturns)
     n = size(coords, 1)
-    size(coords, 2) == 6 ||
-        throw(ArgumentError("coords must be an N x 6 matrix, got $(size(coords))"))
-    lost === nothing || length(lost) == n ||
-        throw(ArgumentError("lost must have one entry per particle (got $(length(lost)) for $n)"))
+    _check_bunch(coords, "track!")
+    lost === nothing || _check_flags(lost, n, "track!", "lost")
     # `Vector{Bool}` is byte-addressed: a `BitVector` would let two threads
     # write adjacent bits of the same word, so it is copied in and out.
     bitflags = threaded && lost isa BitVector

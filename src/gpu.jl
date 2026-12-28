@@ -205,15 +205,18 @@ end
 # Convention: (x, px, y, py, z, d), z=s/β0-c*t and d=ΔE/(P0*c).
 # The exact Hamiltonian is always used: pz = sqrt(1+2δ/β+δ²−px²−py²)
 #
-# Lost-particle handling: if pz² ≤ 0 we clamp it to avoid sqrt(neg)
-# on CPU backends; the resulting huge NormL drives coordinates to ±Inf
-# which is detected as lost by the caller.
+# Lost-particle handling: a particle that has no longitudinal momentum left
+# gets a NaN momentum (`_gpu_sqrt`; a plain `sqrt` of a negative number is an
+# error on the CPU backend), so its coordinates turn NaN. `_gpu_track_all`
+# applies `check_lost` after every element, as the CPU loops do, and returns
+# NaN for a lost particle.
+
+@inline _gpu_sqrt(p2::T) where T = p2 > zero(T) ? sqrt(p2) : T(NaN)
 
 @inline function _gpu_drift(x::T, px::T, y::T, py::T, z::T, d::T,
                               L::T, beti::T) where T
     pz2 = one(T) + T(2)*d*beti + d*d - px*px - py*py
-    pz2_s = pz2 > zero(T) ? pz2 : zero(T)           # clamp negative
-    pz = sqrt(pz2_s) + T(1e-30)
+    pz = _gpu_sqrt(pz2)
     NormL = L / pz
     return x + NormL*px,
            px,
@@ -285,7 +288,7 @@ end
                                 L::T, irho::T, beti::T) where T
     dpx, dpy = _gpu_curved_field(x, y, pa0, pa1, pa2, pa3, pb0, pb1, pb2, pb3, irho)
     # Exact δP from the stored δE, as in `bndthinkick`.
-    pnorm = sqrt(one(T) + 2*d*beti + d*d)
+    pnorm = _gpu_sqrt(one(T) + 2*d*beti + d*d)
     dp = d*(2*beti + d)/(one(T) + pnorm)
     px_new = px + L*(dpx + (dp - x*irho)*irho)
     py_new = py + L*dpy
@@ -388,7 +391,7 @@ end
     if ks == zero(T)
         return _gpu_drift(x, px, y, py, z, d, L, beti)
     end
-    momentum = sqrt(one(T) + T(2)*d*beti + d*d)
+    momentum = _gpu_sqrt(one(T) + T(2)*d*beti + d*d)
     p_norm = one(T) / momentum
     momentum_jacobian = (beti + d) * p_norm
     xpr = px * p_norm;  ypr = py * p_norm
@@ -509,9 +512,16 @@ end
         x, px, y, py, z, d, q = _gpu_apply_elem(x, px, y, py, z, d,
                                                   etypes, fparams, iparams,
                                                   i, beti, q, sc)
+        check_lost(SVector(x, px, y, py, z, d)) && return (_gpu_lost(T)..., _lost_rotation(q))
     end
     return x, px, y, py, z, d, q
 end
+
+# A particle can leave the limits and come back before the end of the line, so
+# the loss has to be decided after each element, not on the final coordinates.
+@inline _gpu_lost(::Type{T}) where T = (T(NaN), T(NaN), T(NaN), T(NaN), T(NaN), T(NaN))
+@inline _lost_rotation(::Nothing) = nothing
+@inline _lost_rotation(q::SVector{4,T}) where T = SVector(T(NaN), T(NaN), T(NaN), T(NaN))
 
 @inline function _gpu_track_all_sweep(x::T, px::T, y::T, py::T, z::T, d::T,
                                        etypes, params, iparams, varied_elements,
@@ -524,6 +534,7 @@ end
             x, px, y, py, z, d, _ = _gpu_apply_elem(
                 x, px, y, py, z, d, etypes, params, iparams, i, beti, nothing, nothing)
         end
+        check_lost(SVector(x, px, y, py, z, d)) && return _gpu_lost(T)
     end
     return x, px, y, py, z, d
 end
@@ -648,7 +659,7 @@ end
     elseif etype == GPU_CORR
         xkick  = @inbounds fparams[2, i]
         ykick  = @inbounds fparams[3, i]
-        momentum = sqrt(one(T) + T(2)*d*beti + d*d)
+        momentum = _gpu_sqrt(one(T) + T(2)*d*beti + d*d)
         p_norm = one(T) / momentum
         momentum_jacobian = (beti + d) * p_norm
         NormL  = L * p_norm
@@ -1084,7 +1095,8 @@ Track `N` particles through a packed [`GPULattice`](@ref) for `nturns` turns.
 - On CPU:   `coords` can be any `Matrix{T}`.
 
 Lost particles are written back as `NaN` (all 6 coordinates), as they are by
-[`track!`](@ref) on a `Lattice`. More than one turn requires a periodic
+[`track!`](@ref) on a `Lattice`: the coordinate limits are checked after every
+element. More than one turn requires a periodic
 `GPULattice`. `batch_linepass!(coords, gl, nturns)` is the positional
 spelling.
 """
@@ -1094,6 +1106,7 @@ function track!(coords::AbstractMatrix{T}, gl::GPULattice{T};
     nturns <= 1 || gl.periodic || throw(ArgumentError(
         "track!: tracking $(nturns) turns requires a periodic GPULattice",
     ))
+    _check_bunch(coords, "track!")
     n_particles = Int32(size(coords, 1))
     backend = get_backend(coords)
     kernel = _gpu_linepass_kernel!(backend, _batch_workgroup(backend))
@@ -1124,16 +1137,12 @@ batch_linepass!(coords::AbstractMatrix{T}, gl::GPULattice{T},
     return nothing
 end
 
-# One turn of one particle with the rotation of its spin, NaN for a particle outside the
-# limits of `check_lost`. (`track!` leaves such coordinates as they are, NaN or very large.)
+# One turn of one particle with the rotation of its spin, both NaN for a lost particle.
 @inline function _gpu_spin_turn(r::SVector{6,T}, q, etypes, fparams, iparams, n_elems::Int32,
                                 sc::SpinContext{T}) where T
     x, px, y, py, z, d, q = _gpu_track_all(r[1], r[2], r[3], r[4], r[5], r[6], etypes,
                                             fparams, iparams, n_elems, sc.beti, q, sc)
-    q = _renormalize(q)
-    kept = abs(x) <= T(COORD_LIMIT) && abs(y) <= T(COORD_LIMIT) &&
-           abs(px) <= T(ANGLE_LIMIT) && abs(py) <= T(ANGLE_LIMIT)
-    return SVector(x, px, y, py, z, d), kept ? q : q * T(NaN)
+    return SVector(x, px, y, py, z, d), _renormalize(q)
 end
 
 @kernel function _gpu_spin_kernel!(coords, spins, @Const(etypes), @Const(fparams),
@@ -1169,8 +1178,7 @@ function track_spin!(coords::AbstractMatrix{T}, spins::AbstractMatrix{T}, gl::GP
     nturns <= 1 || gl.periodic || throw(ArgumentError(
         "track_spin!: tracking $(nturns) turns requires a periodic GPULattice"))
     n = size(coords, 1)
-    size(coords, 2) == 6 ||
-        throw(ArgumentError("coords must be an N x 6 matrix, got $(size(coords))"))
+    _check_bunch(coords, "track_spin!")
     size(spins) == (n, 3) ||
         throw(ArgumentError("spins must be a $n x 3 matrix, got $(size(spins))"))
     backend = get_backend(coords)
@@ -1243,8 +1251,7 @@ function invariant_spin_field(gl::GPULattice{T}, coords::AbstractMatrix{T}, on_o
                               nturns::Integer=2048) where T
     gl.periodic || throw(ArgumentError("invariant_spin_field requires a periodic GPULattice"))
     nturns >= 32 || throw(ArgumentError("nturns must be at least 32"))
-    size(coords, 2) == 6 ||
-        throw(ArgumentError("coords must be an N x 6 matrix, got $(size(coords))"))
+    _check_bunch(coords, "invariant_spin_field")
     n = size(coords, 1)
     backend = get_backend(coords)
     group = _batch_workgroup(backend)
@@ -1306,7 +1313,7 @@ end
 Track particles through N different lattice configurations simultaneously.
 
 - `in_r`  — `N_configs × 6` initial coordinates (same device as `ps`)
-- `out`   — `N_configs × 6` output (modified in-place)
+- `out`   — `N_configs × 6` output (modified in-place); `NaN` where the particle is lost
 - `ps`    — `ParamSweepLattice` with N configurations
 
 If all configurations start from the same particle, replicate:

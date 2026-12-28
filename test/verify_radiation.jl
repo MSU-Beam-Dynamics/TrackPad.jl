@@ -151,6 +151,48 @@ end
     @test d2 / d1 ≈ 16 rtol=2e-3
 end
 
+@testset "Wiggler steps follow the highest harmonic" begin
+    beam = Beam(3.0e9)
+    own = (lw=0.1, Bmax=1.0, energy=beam.energy, mass=beam.mass, charge=beam.charge)
+    harmonic(h, tz=0.0) = [1.0, 1.0, 0.0, h, h, tz]          # vertical field
+    skew(h) = [1.0, 1.0, h, 0.0, h, 0.0]                     # horizontal field
+
+    @test Wiggler(1.0; own...).Nsteps == 10
+    @test Wiggler(1.0; own..., Nsteps=8).Nsteps == 8
+    @test Wiggler(1.0; own..., Nsteps=2).Nsteps == 6
+    @test Wiggler(1.0; own..., By=harmonic(5.0)).Nsteps == 50
+    @test Wiggler(1.0; own..., By=harmonic(5.0), Nsteps=10).Nsteps == 30
+    @test Wiggler(1.0; own..., By=harmonic(5.0), Nsteps=80).Nsteps == 80
+    @test Wiggler(1.0; own..., By=Float64[], Bx=skew(-3.0)).Nsteps == 30
+    @test Wiggler(1.0; own..., By=vcat(harmonic(1.0), harmonic(7.0)), Bx=skew(3.0)).Nsteps == 70
+    @test Wiggler(1.0; own..., By=harmonic(2.5)).Nsteps == 25
+    @test Wiggler(1.0f0; lw=0.1f0, Bmax=1.0f0, By=harmonic(3.0f0), energy=3.0f9,
+                  mass=Float32(beam.mass), charge=-1.0f0).Nsteps == 30
+    @test_throws ArgumentError Wiggler(1.0; own..., By=harmonic(NaN))
+
+    # On the axis the loss is that of the average squared field, whatever the
+    # harmonic, its phase and the steps asked for:
+    # ΔδE = -(2/3) r0 γ³ (e B/mc)² L/2.
+    r0 = zero(SVector{6})
+    Bρ = p0c(beam) / TrackPad.C_LIGHT
+    expected = -(2 / 3) * classical_radius(beam.mass, beam.charge) * beam.gamma^3 * 1.0^2 / Bρ^2 / 2
+    track_wiggler(; kw...) = linepass(Lattice([Wiggler(1.0; own..., rad=1, kw...)]), r0, beam)[6]
+    for h in (1.0, 2.0, 3.0, 5.0, 7.0), tz in (0.0, 0.4, π / 2), N in (nothing, 1, 2, 10, 20)
+        @test track_wiggler(; By=harmonic(h, tz), Nsteps=N) ≈ expected rtol=2e-4
+        tz == 0 && @test track_wiggler(; By=Float64[], Bx=skew(h), Nsteps=N) ≈ expected rtol=2e-4
+    end
+    # two harmonics at half the field each radiate half as much together
+    both = vcat([1.0, 0.5, 0.0, 1.0, 1.0, 0.0], [5.0, 0.5, 0.0, 5.0, 5.0, 0.0])
+    @test track_wiggler(; By=both, Nsteps=10) ≈ expected / 2 rtol=2e-4
+
+    # the focusing has the same average; it was half as strong at the nodes
+    focusing(; kw...) = transfer_map(Lattice([Wiggler(1.0; own..., kw...)]), beam)[4, 3]
+    for h in (1.0, 5.0)
+        @test focusing(; By=harmonic(h), Nsteps=10) ≈ focusing(; By=harmonic(h), Nsteps=160) rtol=1e-6
+        @test focusing(; By=harmonic(h)) ≈ -1 / (2Bρ^2) rtol=2e-3
+    end
+end
+
 # A compact 6 GeV ring whose bends carry k1 = -h²/2: that cancels I4, so
 # Jx = 1, JE = 2 and the damping times are 200 and 100 turns. Only the bends
 # radiate; a quadrupole on the closed orbit does not.

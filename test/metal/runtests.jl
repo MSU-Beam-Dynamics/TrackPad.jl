@@ -107,6 +107,15 @@ if Metal.functional()
             @test isapprox(Array(device), expected; rtol=2e-5, atol=2e-6)
             @test isapprox(Array(spins_device), spins; atol=1e-4)
         end
+
+        for elems in (returning_line(T), elements)
+            lat = Lattice(AbstractElement[elems...]; periodic=true)
+            coords = extreme_coordinates(T, 2000)
+            expected = track!(copy(coords), GPULattice(lat, beam; dtype=T); nturns=2)
+            device = track!(MtlArray(coords), gpu_adapt(lat, beam, MetalBackend()); nturns=2)
+            # a particle within rounding of a limit may fall on either side
+            @test count(isnan.(Array(device)) .!= isnan.(expected)) <= 12
+        end
     end
 else
     @info "No Metal device: the kernels were compiled but not run"
