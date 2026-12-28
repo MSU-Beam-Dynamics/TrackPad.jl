@@ -909,6 +909,9 @@ Behaviours that follow JuTrack and are worth knowing:
 - Wiggler harmonics must contain complete six-value blocks with nonzero
   denominator wave-vectors (``k_x,k_z\neq0`` for `Bx` blocks, ``k_y,k_z\neq0``
   for `By` blocks); invalid tables are rejected at construction.
+- `Nsteps` of a `Wiggler` counts the steps in a period `lw`, and follows
+  the highest harmonic ``\lvert k_z/k_w\rvert``: 10 for each of its periods by
+  default, and never fewer than 6.
 
 ## Time Dependence
 

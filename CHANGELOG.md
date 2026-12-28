@@ -38,6 +38,10 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **Wrong array shapes were not noticed**: `linepass!` with a matrix that is not `N x 6` or too few
   `lost_flags`, and `track!` with a `GPULattice`, read and wrote outside the arrays, which could
   crash Julia. They are an `ArgumentError` now.
+- **Wigglers with a high harmonic were tracked with too few steps.** With a 5th harmonic, the 10
+  steps per period all fell on nodes of its field: no radiation, and half the focusing. `Nsteps`
+  now follows the highest harmonic: by default 10 for each of its periods, and a value that
+  gives fewer than 6 is raised. Wigglers with the fundamental alone and at least 6 steps are unchanged.
 - A particle without momentum ended the tracking with a `DomainError` in a `Solenoid` or an
   `LBend`. It is lost now.
 - **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its

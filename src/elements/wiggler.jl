@@ -1,5 +1,5 @@
 """
-    Wiggler(L; lw, Bmax, Nsteps=10, By, Bx=[], energy=1e9, mass=M_ELECTRON,
+    Wiggler(L; lw, Bmax, Nsteps, By, Bx=[], energy=1e9, mass=M_ELECTRON,
             charge=-1.0, rad=0, name=:WIGGLER, t1, t2, r1, r2)
 
 Planar or helical wiggler tracked with the symplectic generalised-gradient
@@ -8,6 +8,13 @@ period length and `Bmax` the peak field in tesla. Harmonics are stored in
 six-value blocks `(index, amplitude, kx/kw, ky/kw, kz/kw, phase)` of the
 element's float type; horizontal-field (`Bx`) blocks require nonzero `kx` and
 `kz`, vertical-field (`By`) blocks nonzero `ky` and `kz`.
+
+`Nsteps` is the number of integration steps, and of radiation kicks, per period
+`lw`. The field oscillates `|kz/kw|` times in that length, so the steps have to
+follow the highest harmonic: the default is 10 for each period of it (10 for the
+fundamental alone, 50 with a fifth harmonic), and a smaller number than 6 for
+each period of it is raised to that. With fewer, the steps can all fall on nodes
+of the field, where the wiggler neither focuses nor radiates.
 
 The radiation-off map and direct `pass!` are normalised by the legacy `energy`,
 `mass`, and `charge` fields for JuTrack compatibility. Radiation-enabled
@@ -41,9 +48,28 @@ struct Wiggler{T, N, V<:AbstractVector{T}} <: AbstractMagnet
     r2::SMatrix{6, 6, T, 36}
 end
 
+# Steps per period of the highest harmonic: the default, and the least that is
+# accepted. The squared field needs more than two for its average to be right;
+# with six, that of its cube, which drives the quantum excitation, is within 2%
+# whatever the phase of the harmonic.
+const WIGGLER_DEFAULT_STEPS = 10
+const WIGGLER_MIN_STEPS = 6
+
+# Steps per period `lw` that give `n` to each period of the highest harmonic
+# listed in the blocks `By` and `Bx`. A harmonic of zero amplitude counts too:
+# the amplitudes can be changed after the element is built.
+function _wiggler_steps(By::AbstractVector{T}, Bx::AbstractVector{T}, n::Int) where T
+    harmonic = one(T)
+    for blocks in (By, Bx), k in 5:6:length(blocks)
+        harmonic = max(harmonic, abs(blocks[k]))
+    end
+    isfinite(harmonic) || throw(ArgumentError("wiggler harmonic kz entries must be finite"))
+    return ceil(Int, n * harmonic * (one(T) - 8 * eps(T)))
+end
+
 function Wiggler(L;
                  name::Union{Symbol, String} = :WIGGLER,
-                 lw = 0.0, Bmax = 0.0, Nsteps::Int = 10,
+                 lw = 0.0, Bmax = 0.0, Nsteps::Union{Nothing,Int} = nothing,
                  By = [1.0, 1.0, 0.0, 1.0, 1.0, 0.0], Bx = Float64[],
                  energy = 1.0e9, mass = M_ELECTRON, charge = -1.0, rad::Int = 0,
                  t1 = nothing, t2 = nothing,
@@ -64,7 +90,7 @@ function Wiggler(L;
     isfinite(charge) && !iszero(charge) || throw(ArgumentError("charge must be finite and nonzero"))
     isfinite(energy) && energy > T(mass) ||
         throw(ArgumentError("energy is the total energy and must exceed the rest-mass energy"))
-    Nsteps > 0 || throw(ArgumentError("Nsteps must be positive"))
+    Nsteps === nothing || Nsteps > 0 || throw(ArgumentError("Nsteps must be positive"))
     length(byv) % 6 == 0 || throw(ArgumentError("By must contain complete six-value harmonic blocks"))
     length(bxv) % 6 == 0 || throw(ArgumentError("Bx must contain complete six-value harmonic blocks"))
     for base in 0:6:length(byv)-1
@@ -77,8 +103,10 @@ function Wiggler(L;
     end
     nh = length(byv) ÷ 6
     nv = length(bxv) ÷ 6
+    steps = Nsteps === nothing ? _wiggler_steps(byv, bxv, WIGGLER_DEFAULT_STEPS) :
+            max(Nsteps, _wiggler_steps(byv, bxv, WIGGLER_MIN_STEPS))
     Wiggler{T, Symbol, Vector{T}}(
-        Symbol(name), T(L), T(lw), T(Bmax), Nsteps,
+        Symbol(name), T(L), T(lw), T(Bmax), steps,
         byv, bxv, T(energy), T(mass), T(charge), nh, nv, rad,
         SVector{6, T}(_default_vec(t1, T, Val(6))),
         SVector{6, T}(_default_vec(t2, T, Val(6))),
