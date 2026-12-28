@@ -20,6 +20,7 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   `track_spin!(...; sokolov_ternov=:average)` or `:random` adds the spin flips to tracking.
 - **Spin on the GPU.** `track_spin!(coords, spins, gl)` and `invariant_spin_field(gl, coords,
   on_orbit)` for a `GPULattice`, which has two new last fields, `betagamma` and `anomaly`.
+- `benchmark/run.sh`: tracking benchmark on the CPU, Metal and CUDA GPUs, with a LaTeX table.
 - **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
   with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
   accelerating field almost cancel; what is left focuses with the square of the voltage,

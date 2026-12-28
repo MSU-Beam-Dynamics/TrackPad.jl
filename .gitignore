@@ -34,5 +34,8 @@ scripts/
 # Local Linux Julia toolchain for sandboxed test runs (see .toolchain/README.md)
 .toolchain/
 
+# Results of benchmark/run.sh
+benchmark/results/
+
 # Local docs build helper (sandbox)
 docs/make_local.jl

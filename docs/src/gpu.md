@@ -392,6 +392,8 @@ another, above all in `Float32`.
 Benchmarks should compare the threaded element path, the flattened
 KernelAbstractions CPU path, one CUDA GPU, and a host-partitioned multi-GPU run.
 Compilation and input reset must be excluded from device-resident timings.
+`benchmark/run.sh` in the repository measures the CPU, a Metal GPU and a CUDA
+server with one ring and makes a table of the results; see `benchmark/README.md`.
 
 !!! note
     The "Threaded CPU element tracking" row predates the 0.2.0 fix that removed
