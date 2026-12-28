@@ -362,7 +362,9 @@ synchro-beam mapping: slice `i` meets a weak particle of coordinate `z` at
 positive toward the head of their bunch), with drift–kick–drift-back in the
 transverse plane, constant beam size along the bunch (no hourglass) and no
 energy update. TPSA maps support round strong beams only, at any separation of
-the two beams.
+the two beams; `twiss` needs `method=:fd` for elliptical ones. Enzyme derivatives of
+the kick, `batch_jacobian!` included, are exact to rounding for round and elliptical
+beams at any separation.
 
 The following specialized paths remain approximations or require a separate
 model-specific normalization audit:
@@ -910,8 +912,8 @@ Behaviours that follow JuTrack and are worth knowing:
   denominator wave-vectors (``k_x,k_z\neq0`` for `Bx` blocks, ``k_y,k_z\neq0``
   for `By` blocks); invalid tables are rejected at construction.
 - `Nsteps` of a `Wiggler` counts the steps in a period `lw`, and follows
-  the highest harmonic ``\lvert k_z/k_w\rvert``: 10 for each of its periods by
-  default, and never fewer than 6.
+  the highest harmonic ``\lvert k_z/k_w\rvert``: 11 for each of its periods by
+  default, and never fewer than 7.
 
 ## Time Dependence
 

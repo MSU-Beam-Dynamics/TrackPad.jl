@@ -157,17 +157,17 @@ end
     harmonic(h, tz=0.0) = [1.0, 1.0, 0.0, h, h, tz]          # vertical field
     skew(h) = [1.0, 1.0, h, 0.0, h, 0.0]                     # horizontal field
 
-    @test Wiggler(1.0; own...).Nsteps == 10
+    @test Wiggler(1.0; own...).Nsteps == 11
     @test Wiggler(1.0; own..., Nsteps=8).Nsteps == 8
-    @test Wiggler(1.0; own..., Nsteps=2).Nsteps == 6
-    @test Wiggler(1.0; own..., By=harmonic(5.0)).Nsteps == 50
-    @test Wiggler(1.0; own..., By=harmonic(5.0), Nsteps=10).Nsteps == 30
+    @test Wiggler(1.0; own..., Nsteps=2).Nsteps == 7
+    @test Wiggler(1.0; own..., By=harmonic(5.0)).Nsteps == 55
+    @test Wiggler(1.0; own..., By=harmonic(5.0), Nsteps=10).Nsteps == 35
     @test Wiggler(1.0; own..., By=harmonic(5.0), Nsteps=80).Nsteps == 80
-    @test Wiggler(1.0; own..., By=Float64[], Bx=skew(-3.0)).Nsteps == 30
-    @test Wiggler(1.0; own..., By=vcat(harmonic(1.0), harmonic(7.0)), Bx=skew(3.0)).Nsteps == 70
-    @test Wiggler(1.0; own..., By=harmonic(2.5)).Nsteps == 25
+    @test Wiggler(1.0; own..., By=Float64[], Bx=skew(-3.0)).Nsteps == 33
+    @test Wiggler(1.0; own..., By=vcat(harmonic(1.0), harmonic(7.0)), Bx=skew(3.0)).Nsteps == 77
+    @test Wiggler(1.0; own..., By=harmonic(2.5)).Nsteps == 28
     @test Wiggler(1.0f0; lw=0.1f0, Bmax=1.0f0, By=harmonic(3.0f0), energy=3.0f9,
-                  mass=Float32(beam.mass), charge=-1.0f0).Nsteps == 30
+                  mass=Float32(beam.mass), charge=-1.0f0).Nsteps == 33
     @test_throws ArgumentError Wiggler(1.0; own..., By=harmonic(NaN))
 
     # On the axis the loss is that of the average squared field, whatever the
@@ -181,9 +181,18 @@ end
         @test track_wiggler(; By=harmonic(h, tz), Nsteps=N) ≈ expected rtol=2e-4
         tz == 0 && @test track_wiggler(; By=Float64[], Bx=skew(h), Nsteps=N) ≈ expected rtol=2e-4
     end
-    # two harmonics at half the field each radiate half as much together
-    both = vcat([1.0, 0.5, 0.0, 1.0, 1.0, 0.0], [5.0, 0.5, 0.0, 5.0, 5.0, 0.0])
-    @test track_wiggler(; By=both, Nsteps=10) ≈ expected / 2 rtol=2e-4
+    # Two harmonics at half the field each radiate half as much together. The product of their
+    # fields averages to zero, which 10 steps get wrong for (3, 5), 11 for (5, 6), both for (1, 10).
+    for (p, q) in ((1, 5), (3, 5), (5, 6), (1, 10), (1, 12), (7, 15)), N in (nothing, 10, 11)
+        both = vcat([1.0, 0.5, 0.0, p, p, 0.0], [1.0, 0.5, 0.0, q, q, 0.0])
+        @test track_wiggler(; By=both, Nsteps=N) ≈ expected / 2 rtol=2e-4
+    end
+    # the average of |B|³, which drives the quantum excitation, at the points of the radiation kicks
+    for h in (1.0, 2.0, 5.0, 11.0), tz in range(0, π; length=9), (N, tol) in ((nothing, 1e-4), (1, 6e-4))
+        w = Wiggler(1.0; own..., By=harmonic(h, tz), Nsteps=N)
+        B = [TrackPad._wig_B(w, r0, (i - 0.5) * w.lw / w.Nsteps)[2] for i in 1:w.Nsteps]
+        @test sum(b -> abs(b)^3, B) / w.Nsteps ≈ 4 / 3π rtol=tol
+    end
 
     # the focusing has the same average; it was half as strong at the nodes
     focusing(; kw...) = transfer_map(Lattice([Wiggler(1.0; own..., kw...)]), beam)[4, 3]

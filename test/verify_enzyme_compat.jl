@@ -197,3 +197,45 @@ end
     hessian = batch_hessian!(zeros(2, 6, 6, 6), coordinates, gl)
     @test all(isnan, hessian[1, :, :, :]) && all(isfinite, hessian[2, :, :, :])
 end
+
+@testset "Derivatives of the beam-beam kick far from the strong beam" begin
+    # Field and derivatives at (0.8 n σx, -0.6 n σy), from the integral over the charge
+    #   Ex = 2x ∫₀^∞ exp(-x²/(2σx²+q) - y²/(2σy²+q)) (2σx²+q)^(-3/2) (2σy²+q)^(-1/2) dq
+    # and its derivatives in 40 digits: σx, σy, n, Ex, ∂Ex/∂x, ∂Ex/∂y, ∂Ey/∂y, ∂Ex/∂σx.
+    reference = (
+        (1.0e-4, 1.0e-4, 6, 2666.666626053387, -1.5555535824270686e6, 5.333331790028718e6, 1.5555566284230177e6, -651861.0205252871),
+        (1.0e-4, 1.0e-4, 10, 1600.0, -560000.0, 1.92e6, 560000.0, -140800.0),
+        (1.0e-4, 1.0e-4, 40, 400.0, -35000.0, 120000.0, 35000.0, -2200.0),
+        (1.05e-4, 1.0e-4, 6, 2625.0913709396823, -1.6574148179793805e6, 4.957058319214917e6, 1.6574177189279033e6, -533910.3115559864),
+        (1.05e-4, 1.0e-4, 10, 1576.0383666526013, -604418.3781429977, 1.7787328757220705e6, 604418.3781429977, -111372.073971035),
+        (9.0e-5, 8.0e-6, 6, 4834.200438393698, -1.228513175302254e7, 1.9917779341897413e6, 1.228517405852183e7, 5.939594885982165e6),
+        (9.0e-5, 8.0e-6, 40, 692.0285837915471, -238608.47098159156, 32050.42425381304, 238608.47098159156, 14755.409195519313),
+        (8.0e-6, 9.0e-5, 6, 1010.3225705496028, 2.307973446401956e7, 9.074679652242895e6, -2.307969215852027e7, -1.0391413022252838e6),
+        (8.0e-6, 9.0e-5, 40, 108.76498694194707, 412952.74798343703, 99806.21118048704, -412952.74798343703, -1095.595544196192))
+    field(k) = (x, y, sx, sy) -> gaussian_beam_field(x, y, sx, sy)[k]
+    forward(k, i, args) = Enzyme.autodiff(Enzyme.Forward, Enzyme.Const(field(k)), Enzyme.Duplicated,
+        ntuple(j -> j == i ? Enzyme.Duplicated(args[j], 1.0) : Enzyme.Const(args[j]), 4)...)[1]
+    reverse(k, args) = Enzyme.autodiff(Enzyme.Reverse, Enzyme.Const(field(k)), Enzyme.Active,
+                                       Enzyme.Active.(args)...)[1]
+    beam = Beam(3e9)
+    amplitude = 1e-8
+    for (sx, sy, n, Ex, Exx, Exy, Eyy, Exs) in reference
+        args = (0.8 * n * sx, -0.6 * n * sy, sx, sy)
+        first_order = 2 / hypot(args[1], args[2])^2
+        @test field(1)(args...) ≈ Ex rtol=1e-13
+        @test forward(1, 1, args) ≈ Exx atol=1e-12 * first_order
+        @test forward(1, 2, args) ≈ Exy atol=1e-12 * first_order
+        @test forward(2, 2, args) ≈ Eyy atol=1e-12 * first_order
+        if sx != sy     # of the round beam, only both sizes together can change
+            @test forward(1, 3, args) ≈ Exs atol=1e-11 * first_order * hypot(args[1], args[2]) / sx
+        end
+        @test collect(reverse(1, args)[1:2]) ≈ [Exx, Exy] atol=1e-12 * first_order
+
+        # the same through the packed kernel, in the precision of a GPU
+        lens = Lattice([StrongThinGaussianBeam(amplitude, sx, sy)])
+        for (T, tol) in ((Float64, 1e-12), (Float32, 1e-5))
+            J = batch_jacobian!(zeros(T, 1, 6, 6), T[args[1] 0 args[2] 0 0 0], GPULattice(lens, beam; dtype=T))
+            @test J[1, [2, 4], [1, 3]] ≈ amplitude * [Exx Exy; Exy Eyy] atol=tol * amplitude * first_order
+        end
+    end
+end
