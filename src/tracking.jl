@@ -269,10 +269,17 @@ energy carried by an RF-type element and the beam's `beti = 1/β0`.
 Check whether a particle exceeds global transverse safety limits or contains a
 NaN transverse coordinate. For TPSA/AD coordinate types, return `false` because
 ordered comparisons are not generally defined.
+
+The CPU tracking loops and the packed kernels of `src/gpu.jl` ask the same
+question after every element. A comparison with `NaN` is false, so the limits
+are written as what a particle must meet to stay; they are taken in the type of
+the coordinates because a Metal kernel has no `Float64`.
 """
 @inline function check_lost(r::AbstractVector{T}) where T<:Real
-    return isnan(r[1]) || abs(r[1]) > COORD_LIMIT || abs(r[3]) > COORD_LIMIT ||
-           abs(r[2]) > ANGLE_LIMIT || abs(r[4]) > ANGLE_LIMIT
+    coord = T(COORD_LIMIT)
+    angle = T(ANGLE_LIMIT)
+    return !(abs(r[1]) <= coord && abs(r[3]) <= coord &&
+             abs(r[2]) <= angle && abs(r[4]) <= angle)
 end
 @inline check_lost(r::AbstractVector) = false   # CTPS, Dual, etc.
 
@@ -1334,8 +1341,10 @@ function pass!(elem::Solenoid{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
         y = r[3]
         ypr = r[4] * p_norm
         H = ks * p_norm / 2
-        Sn = sin(L * H)
-        Cn = cos(L * H)
+        # `H` is infinite for a particle with no momentum left.
+        angle = _finite_angle(L * H)
+        Sn = sin(angle)
+        Cn = cos(angle)
 
         x_new = x * Cn * Cn + xpr * Cn * Sn / H + y * Cn * Sn + ypr * Sn * Sn / H
         px_new = (-x * H * Cn * Sn + xpr * Cn * Cn - y * H * Sn * Sn + ypr * Cn * Sn) / p_norm
@@ -1995,6 +2004,7 @@ end
     end
 
     momentum = _momentum_norm(r[6], beti)
+    momentum > zero(momentum) || return _lost_coords(r, S)
     p_norm = inv(momentum)
     momentum_jacobian = (beti + r[6]) * p_norm
     Kx = b_angle / L

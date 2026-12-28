@@ -166,3 +166,40 @@ end
     @test linepass(mixed, r0, beam) === linepass(Lattice([d, q, d]), r0, beam)
     @test_throws ArgumentError Lattice(Any[d, 1.0])
 end
+
+@testset "Shapes are checked before the @inbounds loops" begin
+    for lat in (line, Lattice([Drift(1.0)]))
+        for shape in ((3, 5), (3, 7), (6, 3), (3, 0))
+            @test_throws ArgumentError linepass!(zeros(shape), lat, beam, zeros(Int, shape[1]))
+            @test_throws ArgumentError track!(zeros(shape), lat, beam)
+            @test_throws ArgumentError track!(zeros(shape), lat, beam; threaded=true)
+        end
+        for n in (0, 2, 4)
+            @test_throws ArgumentError linepass!(zeros(3, 6), lat, beam, zeros(Int, n))
+            @test_throws ArgumentError track!(zeros(3, 6), lat, beam; lost=zeros(Int, n))
+        end
+        flags = zeros(Int, 3)
+        @test linepass!(zeros(3, 6), lat, beam, flags) === nothing
+        @test iszero(flags)
+    end
+end
+
+@testset "A particle without momentum is lost, not an error" begin
+    # 20 MeV protons at δE = -0.21 have a total energy below their rest energy.
+    slow = Beam(kinetic=20e6, mass=M_PROTON, charge=1.0)
+    stopped = SVector(1e-3, 0.0, 1e-3, 0.0, 0.0, -0.21)
+    for e in (Drift(1.0), Quadrupole(0.3, 1.0), SBend(1.0, 0.1), ExactSBend(1.0, 0.1),
+              LBend(1.0, 0.1), LBend(1.0, 0.1; K=0.3), Solenoid(0.5, 1.0), Corrector(0.2, 1e-3, 0.0),
+              RFCavity(0.2, 1e5, 500e6; energy=slow.energy), Wiggler(0.2; lw=0.1, Bmax=0.1,
+              energy=slow.energy, mass=slow.mass, charge=slow.charge))
+        lat = Lattice(AbstractElement[e, Drift(0.1)])
+        @test all(isnan, track(lat, stopped, slow))
+        @test all(isnan, track!(reshape(collect(stopped), 1, 6), lat, slow))
+    end
+    # NaN in any transverse coordinate marks a loss
+    for k in 1:4
+        @test check_lost(SVector{6}(ntuple(j -> j == k ? NaN : 0.0, 6)))
+    end
+    @test !check_lost(SVector(1.0, -1.0, -1.0, 1.0, 5.0, 2.0))
+    @test check_lost(SVector(0.0f0, 1.1f0, 0.0f0, 0.0f0, 0.0f0, 0.0f0))
+end

@@ -232,6 +232,71 @@ end
     end
 end
 
+# Particles inside and outside the loss limits, without momentum and with NaN.
+function extreme_coordinates(::Type{T}, n::Int) where T
+    special = T[
+        0 0 0 0 0 -0.21;  0.1 0 0.1 0 0 -0.21;  0 0 0 0 0 -3;  0 0 0 0 0 -0.999
+        0.5 0.9 0.5 0.9 0 0;  0 1.2 0 0 0 0;  1.5 -1 0 0 0 0;  0 0 0 -1.2 0 0
+        NaN 0 0 0 0 0;  0 NaN 0 0 0 0;  0 0 NaN 0 0 0;  0 0 0 NaN 0 0;  0 0 0 0 0 NaN]
+    spread = T[T(1.7) * sin(T(7 * i + 3 * j * j)) * (iseven(j) ? T(0.5) : one(T)) *
+               (i % 3 == 0 ? T(0.05) : one(T)) for i in 1:n, j in 1:6]
+    return vcat(special, spread)
+end
+
+# A particle that is lost in the first drift and would be back on the axis, with
+# no angle, at the end.
+returning_line(::Type{T}) where T = AbstractElement[
+    Corrector(zero(T), T(0.5), zero(T)), Drift(T(3)), Corrector(zero(T), -one(T), zero(T)),
+    Drift(T(3)), Corrector(zero(T), T(0.5), zero(T))]
+
+same_losses(a, b) = isnan.(a) == isnan.(b) && all(i -> allequal(isnan.(a[i, :])), axes(a, 1))
+
+@testset "The packed kernel loses the particles the CPU loses" begin
+    for T in (Float64, Float32)
+        beam = Beam(T(3e9))
+        line = Lattice(returning_line(T))
+        start = T[1e-3 0 0 0 0 0; -0.9 0 0 0 0 0; -1.9 0 0 0 0 0]
+        out = track!(copy(start), GPULattice(line, beam; dtype=T))
+        @test all(isnan, out[1, :]) && all(isnan, out[3, :])
+        @test out[2, 1] ≈ T(-0.9)
+        @test isequal(isnan.(out), isnan.(track!(copy(start), line, beam)))
+
+        # the same in a parameter sweep, for a varied and an unvaried element
+        sweep = ParamSweepLattice(GPULattice(line, beam; dtype=T), [(2, 1, T[3, 1.5, 3])])
+        swept = param_sweep_linepass!(similar(start), start[[1, 1, 2], :], sweep)
+        @test all(isnan, swept[1, :]) && !any(isnan, swept[2:3, :])
+    end
+
+    # every element, for electrons and for protons slow enough to be stopped
+    T = Float64
+    for beam in (Beam(3e9), Beam(kinetic=20e6, mass=M_PROTON, charge=1.0))
+        elements = vcat(supported_gpu_elements(T, beam.energy),
+                        [StrongThinGaussianBeam(-1e-6, 1e-4, 1e-4),
+                         StrongThinGaussianBeam(-1e-6, 2e-4, 1e-4)])
+        for e in elements
+            lat = Lattice(AbstractElement[Marker(), e, Drift(0.5)]; periodic=true)
+            coords = extreme_coordinates(T, 200)
+            for nturns in (1, 2)
+                cpu = track!(copy(coords), lat, beam; nturns=nturns)
+                packed = track!(copy(coords), GPULattice(lat, beam; dtype=T); nturns=nturns)
+                @test same_losses(cpu, packed)
+                kept = .!isnan.(cpu)
+                @test packed[kept] ≈ cpu[kept] rtol=1e-10
+            end
+        end
+    end
+end
+
+@testset "Array shapes are checked before a kernel runs" begin
+    beam = Beam(3e9)
+    gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.3, 1.0)]; periodic=true), beam; dtype=Float64)
+    for shape in ((3, 5), (3, 7), (6, 3), (0, 5), (3, 0))
+        @test_throws ArgumentError track!(zeros(shape), gl)
+        @test_throws ArgumentError batch_linepass!(zeros(shape), gl, 2)
+    end
+    @test track!(zeros(0, 6), gl) == zeros(0, 6)
+end
+
 @testset "Unsupported GPU elements are rejected" begin
     beam = Beam(3e9)
     @test_throws ArgumentError GPULattice(Lattice([Wiggler(0.4; lw=0.1, Bmax=0.2)]), beam)

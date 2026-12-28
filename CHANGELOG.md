@@ -28,6 +28,18 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   6σ and by 10¹³ at 8σ. `twiss` and the other optics with `method=:tpsa`, the default, were
   wrong for long-range encounters; tracking was not. The field is now expanded about the position
   of the reference particle, exact at any separation and order.
+- **Packed `GPULattice` tracking did not lose particles.** `track!`, `batch_linepass!` and
+  `param_sweep_linepass!` never applied the coordinate limits, although the manual said so, and
+  returned finite coordinates for particles that `track!` on a `Lattice` returns as `NaN`. The
+  limits now apply after every element. Repeat dynamic aperture and survival studies
+  made with a `GPULattice`. A stopped particle is lost as well, where the kernel kept it or,
+  on the CPU backend, ended with a `DomainError`. `batch_jacobian!` and `batch_hessian!` return
+  `NaN` for a lost particle.
+- **Wrong array shapes were not noticed**: `linepass!` with a matrix that is not `N x 6` or too few
+  `lost_flags`, and `track!` with a `GPULattice`, read and wrote outside the arrays, which could
+  crash Julia. They are an `ArgumentError` now.
+- A particle without momentum ended the tracking with a `DomainError` in a `Solenoid` or an
+  `LBend`. It is lost now.
 - **`CrabCavity` with a length was not symplectic**: it took the RF phase from `z` at its
   entrance and kicked in the middle. The phase is now that of the middle, as in `RFCavity`
   and `AccelCavity`. For 5 MV at 400 MHz and 0.4 m the error of the symplectic condition was

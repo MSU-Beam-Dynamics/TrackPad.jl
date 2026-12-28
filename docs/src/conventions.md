@@ -729,11 +729,13 @@ tracked ring, for protons of 20 MeV (``\beta_0=0.20``) and 1 GeV and electrons o
 Two mechanisms mark a particle lost.
 
 *Global safety limits.* For real-valued coordinates `check_lost(r)` is `true`
-when ``x`` or ``y`` is `NaN`, ``\lvert x\rvert`` or ``\lvert y\rvert`` exceeds
+when a transverse coordinate is `NaN`, ``\lvert x\rvert`` or ``\lvert y\rvert`` exceeds
 ``1\,\mathrm{m}``, or ``\lvert p_x\rvert`` or ``\lvert p_y\rvert`` exceeds
 ``1``. Kernels also return `NaN` coordinates when ``\pi_s^2\le0`` (a particle
 that cannot propagate forward). For non-`Real` coordinates — TPSA series, dual
-numbers — `check_lost` is always `false`.
+numbers — `check_lost` is always `false`. The limits are tested after every
+element, on the CPU and in the packed kernels, so a particle that leaves them and
+comes back before the end of the line is lost.
 
 *Element apertures.* `r_apertures` (rectangular) and `e_apertures` (elliptical)
 are tested after each element in every tracking path when set.
@@ -746,7 +748,9 @@ How a loss is reported depends on the path:
 | `linepass` (scalar, JuTrack-compatible) | returns immediately; an aperture loss returns `NaN`, a coordinate-limit loss the coordinates the particle held |
 | `linepass!` (matrix, JuTrack-compatible) | integer flag `1` in `lost_flags`; an aperture loss keeps the evolved coordinates |
 
-A TPSA map is always computed as if the apertures were absent.
+A TPSA map is always computed as if the apertures were absent. The Jacobian and
+the Hessian that `batch_jacobian!` and `batch_hessian!` return for a lost particle
+are `NaN`.
 
 ## Optics and Finite Differences
 
