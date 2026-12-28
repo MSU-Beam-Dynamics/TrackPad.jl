@@ -8,6 +8,7 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Added
 
+- `benchmark/run.sh`: tracking benchmark on the CPU, Metal and CUDA GPUs, with a LaTeX table.
 - **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
   with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
   accelerating field almost cancel; what is left focuses with the square of the voltage,
