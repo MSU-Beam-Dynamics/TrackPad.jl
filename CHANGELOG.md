@@ -37,6 +37,10 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **Enzyme could not differentiate a Taylor map that contains a quadrupole, sextupole, octupole or
+  bend** (`IllegalTypeAnalysisException`, Enzyme 0.13.201): the fringe kick changed the type of its
+  variables. The derivatives of map coefficients with respect to the parameters of the lattice work
+  again, as in example 04, and compile several times faster. Tracking is unchanged.
 - **TPSA maps of a round beam-beam kick were wrong beyond a separation of 5σ**: the power series
   of the field about zero loses all its digits there, and the focusing was off by 2000 times at
   6σ and by 10¹³ at 8σ. `twiss` and the other optics with `method=:tpsa`, the default, were

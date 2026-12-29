@@ -794,13 +794,13 @@ Drift-Kick-Drift-Kick-Drift-Kick-Drift pattern per step.
     K2 = SL * T(KICK2)
     
     @inbounds for _ in 1:num_steps
-        r = drift6(r, L1, beti)
-        r = strthinkick(r, polynom_a, polynom_b, K1, max_order)
-        r = drift6(r, L2, beti)
-        r = strthinkick(r, polynom_a, polynom_b, K2, max_order)
-        r = drift6(r, L2, beti)
-        r = strthinkick(r, polynom_a, polynom_b, K1, max_order)
-        r = drift6(r, L1, beti)
+        r = _exact_kernel(drift6, r, L1, beti)
+        r = _exact_kernel(strthinkick, r, polynom_a, polynom_b, K1, max_order)
+        r = _exact_kernel(drift6, r, L2, beti)
+        r = _exact_kernel(strthinkick, r, polynom_a, polynom_b, K2, max_order)
+        r = _exact_kernel(drift6, r, L2, beti)
+        r = _exact_kernel(strthinkick, r, polynom_a, polynom_b, K1, max_order)
+        r = _exact_kernel(drift6, r, L1, beti)
     end
     
     return r
@@ -900,10 +900,12 @@ longitudinal update carries the opposite sign of JuTrack's because TrackPad's
     # Accumulators are typed like the coordinates (not like the element
     # parameters) so the loop below is type-stable when S != T. The multiply by
     # zero is the only generic way to obtain a typed zero for TPSA coordinates.
+    # Enzyme does not compile a loop whose variables start as numbers and become
+    # series, and this one is part of every thick multipole, fringe or not.
     z0 = zero(T) * r[1]
     FX = z0; FY = z0
     FX_X = z0; FX_Y = z0; FY_X = z0; FY_Y = z0
-    RX = one(T); IX = zero(T)
+    RX = one(T) + z0; IX = z0
     @inbounds for n in 0:max_order
         B = polynom_b[n + 1]
         A = polynom_a[n + 1]
@@ -913,7 +915,7 @@ longitudinal update carries the opposite sign of JuTrack's because TrackPad's
         RX = DRX * r[1] - DIX * r[3]
         IX = DRX * r[3] + DIX * r[1]
 
-        U = zero(T); V = zero(T); DU = zero(T); DV = zero(T)
+        U = z0; V = z0; DU = z0; DV = z0
         if n == 0 && skip_b0 != 0
             U -= A * IX
             V += A * RX
@@ -1009,7 +1011,7 @@ function _pass_quadrupole(elem::Quadrupole{T,N}, r::SVector{6,S}, beti::T,
 
     # Forest (13.29) entrance/exit fringe when enabled
     if !iszero(elem.fringe_entrance)
-        r = multipole_fringe(r, kick_correction_a, kick_correction_b,
+        r = _exact_kernel(multipole_fringe, r, kick_correction_a, kick_correction_b,
                              elem.max_order, one(T), 1, beti)
     end
 
@@ -1027,7 +1029,7 @@ function _pass_quadrupole(elem::Quadrupole{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_exit)
-        r = multipole_fringe(r, kick_correction_a, kick_correction_b,
+        r = _exact_kernel(multipole_fringe, r, kick_correction_a, kick_correction_b,
                              elem.max_order, -one(T), 1, beti)
     end
 
@@ -1073,7 +1075,7 @@ function _pass_sextupole(elem::Sextupole{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_entrance)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
     end
 
     # Symplectic integration
@@ -1089,7 +1091,7 @@ function _pass_sextupole(elem::Sextupole{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_exit)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
     end
     
     # Apply exit misalignment
@@ -1134,7 +1136,7 @@ function _pass_octupole(elem::Octupole{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_entrance)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
     end
 
     # Symplectic integration
@@ -1150,7 +1152,7 @@ function _pass_octupole(elem::Octupole{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_exit)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
     end
     
     # Apply exit misalignment
@@ -1194,22 +1196,27 @@ acts on crest too, is of order `v²` and not included.
     a = inv_bg2 * (x * x + y * y) / 4                    # (κr/2)² = k² a h(δE)
     dz, dd = zero(a * phase), zero(a * delta)
     for _ in 1:3
-        s, c = _finite_sincos(phase - k * dz / 2)
-        h, h1, h2 = _rf_speed(delta + dd / 2, edges, beti)
-        i0, di0, ddi0 = _rf_radial(k * k * a * h, T)
-        fd = dd + v * s * i0                             # both vanish at the solution
-        fz = dz - v * k * c * di0 * a * h1
-        diag = v * s * k * k * a * h1 * di0 / 2
-        upper = -v * k * c * i0 / 2
-        lower = -v * k * c * a * (di0 * h2 + ddi0 * k * k * a * h1 * h1) / 2
-        det = (one(T) + diag) * (one(T) - diag) - upper * lower
-        dd, dz = dd - ((one(T) - diag) * fd - upper * fz) / det,
-                 dz - ((one(T) + diag) * fz - lower * fd) / det
+        dd, dz = _series_call(_rf_newton_step, a, dd, dz, delta, phase, v, k, edges, beti)
     end
     h, _, _ = _rf_speed(delta + dd / 2, edges, beti)
     _, di0, _ = _rf_radial(k * k * a * h, T)
     focus = -(v * k * inv_bg2 / 2) * cos(_finite_angle(phase - k * dz / 2)) * h * di0
     return focus * x, focus * y, dz, dd
+end
+
+# One Newton step of the implicit midpoint rule of `_rf_gap_kick`.
+@inline function _rf_newton_step(a, dd, dz, delta, phase, v::T, k::T, edges::Bool, beti::T) where {T<:Real}
+    s, c = _finite_sincos(phase - k * dz / 2)
+    h, h1, h2 = _rf_speed(delta + dd / 2, edges, beti)
+    i0, di0, ddi0 = _rf_radial(k * k * a * h, T)
+    fd = dd + v * s * i0                                 # both vanish at the solution
+    fz = dz - v * k * c * di0 * a * h1
+    diag = v * s * k * k * a * h1 * di0 / 2
+    upper = -v * k * c * i0 / 2
+    lower = -v * k * c * a * (di0 * h2 + ddi0 * k * k * a * h1 * h1) / 2
+    det = (one(T) + diag) * (one(T) - diag) - upper * lower
+    return dd - ((one(T) - diag) * fd - upper * fz) / det,
+           dz - ((one(T) + diag) * fz - lower * fd) / det
 end
 
 # I0(κr) and its first two derivatives with respect to u = (κr/2)².
@@ -1256,11 +1263,16 @@ The kicks of the two edges cancel to first order in the voltage, but `x` moves b
     dg = sign * (v / L) * k * c * r2        # r² dg/dz / 4, with dphase/dz = -k
     d = delta
     for _ in 1:3
-        betai, slope = _inverse_beta(d, beti)
-        d -= (d - delta + dg * betai) / (one(T) + dg * slope)
+        d = _series_call(_rf_edge_step, d, delta, dg, beti)
     end
     betai, slope = _inverse_beta(d, beti)
     return -g * betai / 2 * x, -g * betai / 2 * y, g * r2 * slope, d - delta
+end
+
+# One Newton step for the energy after the edge.
+@inline function _rf_edge_step(d, delta, dg, beti::T) where {T<:Real}
+    betai, slope = _inverse_beta(d, beti)
+    return d - (d - delta + dg * betai) / (one(T) + dg * slope)
 end
 
 # 1/β of a particle with the energy deviation `d`, and its derivative.
@@ -1305,7 +1317,7 @@ end
 
 @inline function _cavity_body(elem::RFCavity{T}, r::SVector{6}, beti::T) where T
     if elem.L > zero(T)
-        r = drift6(r, elem.L / 2, beti)
+        r = _exact_kernel(drift6, r, elem.L / 2, beti)
     end
     if elem.energy > zero(T)
         kick = elem.charge * elem.volt / _reference_p0c(elem.energy, beti)
@@ -1315,7 +1327,7 @@ end
         r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5] + dz, r[6] + dd)
     end
     if elem.L > zero(T)
-        r = drift6(r, elem.L / 2, beti)
+        r = _exact_kernel(drift6, r, elem.L / 2, beti)
     end
     return r
 end
@@ -1505,11 +1517,11 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
     
     # Apply entrance edge focusing
     if elem.fringe_bend_entrance != 0
-        r = edge_fringe_entrance(r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance, beti)
+        r = _exact_kernel(edge_fringe_entrance, r, irho, elem.e1, elem.fint1, elem.gap, elem.fringe_bend_entrance, beti)
     end
 
     if !iszero(elem.fringe_quad_entrance)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, one(T), 1, beti)
     end
 
     # Symplectic integration through body
@@ -1525,12 +1537,12 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.fringe_quad_exit)
-        r = multipole_fringe(r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
+        r = _exact_kernel(multipole_fringe, r, polynom_a, polynom_b, elem.max_order, -one(T), 1, beti)
     end
 
     # Apply exit edge focusing
     if elem.fringe_bend_exit != 0
-        r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit, beti)
+        r = _exact_kernel(edge_fringe_exit, r, irho, elem.e2, elem.fint2, elem.gap, elem.fringe_bend_exit, beti)
     end
     
     # Apply exit misalignment
@@ -1756,13 +1768,17 @@ Exact bend body map (Forest 12.18).
     end
 end
 
-# The bend kernels are `@inline` for `Real` coordinates, where that is
+# The kernels of magnets and cavities are `@inline` for `Real` coordinates, where that is
 # free. For series or dual coordinates every arithmetic operation is itself a
 # sizeable function, and inlining four bodies, two fringes and two wedges per
 # `pass!` produced a single function LLVM took 30 s to compile; through this
 # barrier the kernels compile once each (~2 s in total) and are called.
 @inline _exact_kernel(f::F, r::SVector{6,<:Real}, args...) where F = f(r, args...)
 @noinline _exact_kernel(f::F, r::SVector{6}, args...) where F = f(r, args...)
+
+# The same for a kernel whose first argument is one coordinate.
+@inline _series_call(f::F, x::Real, args...) where F = f(x, args...)
+@noinline _series_call(f::F, x, args...) where F = f(x, args...)
 
 @inline function _exact_bend_integrator_step(r::SVector{6,S}, ds::T, irho::T,
                                              polynom_a::SVector{N,T},
@@ -2620,7 +2636,7 @@ end
 @inline function _cavity_body(elem::AccelCavity{T}, r::SVector{6}, beti::T) where T
     p0c = max(_reference_p0c(elem.energy, beti), eps(T))
     if elem.L > zero(T)
-        r = drift6(r, elem.L / 2, beti)
+        r = _exact_kernel(drift6, r, elem.L / 2, beti)
     end
     # The energy the reference particle gains is taken out; its phase here has the
     # opposite sign of `RFCavity`'s kick. Transverse focusing as in `RFCavity`.
@@ -2629,7 +2645,7 @@ end
                                     _rf_edges(elem), beti)
     r = SVector(r[1], r[2] + dpx, r[3], r[4] + dpy, r[5] + dz, r[6] + dd - kick * sin(elem.phis))
     if elem.L > zero(T)
-        r = drift6(r, elem.L / 2, beti)
+        r = _exact_kernel(drift6, r, elem.L / 2, beti)
     end
     return r
 end

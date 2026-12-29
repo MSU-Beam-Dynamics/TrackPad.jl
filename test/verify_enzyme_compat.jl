@@ -2,6 +2,7 @@ using Test
 using TrackPad
 using StaticArrays
 using Enzyme
+using PolySeries
 Base.include(@__MODULE__, joinpath(@__DIR__, "convention_helpers.jl"))
 
 @testset "TrackPad Enzyme Compatibility" begin
@@ -238,4 +239,24 @@ end
             @test J[1, [2, 4], [1, 3]] ≈ amplitude * [Exx Exy; Exy Eyy] atol=tol * amplitude * first_order
         end
     end
+end
+
+@testset "Enzyme through the Taylor map of a line" begin
+    # Coefficients of a second-order map with respect to magnet strengths. The variables are
+    # made outside of the function that Enzyme sees.
+    beam = Beam(3e9)
+    variables = polyseries_variables(Float64; order=2)
+    function coefficient(k1, k2, variables, beam)
+        line = Lattice(AbstractElement[Quadrupole(0.25, k1; num_int_steps=2), Drift(0.4),
+                                       Sextupole(0.1, k2; num_int_steps=2), Drift(0.4)])
+        return element(linepass(line, variables, beam)[2], [2, 0, 0, 0, 0, 0])
+    end
+    k1, k2 = 1.2, 6.0
+    derivative(d1, d2) = Enzyme.autodiff(Enzyme.set_runtime_activity(Enzyme.Forward), Enzyme.Const(coefficient),
+        Enzyme.Duplicated, Enzyme.Duplicated(k1, d1), Enzyme.Duplicated(k2, d2),
+        Enzyme.Const(variables), Enzyme.Const(beam))[1]
+    f(a, b) = coefficient(a, b, variables, beam)
+    h = 1e-4
+    @test derivative(1.0, 0.0) ≈ (f(k1 + h, k2) - f(k1 - h, k2)) / 2h rtol=1e-7
+    @test derivative(0.0, 1.0) ≈ (f(k1, k2 + h) - f(k1, k2 - h)) / 2h rtol=1e-7
 end
