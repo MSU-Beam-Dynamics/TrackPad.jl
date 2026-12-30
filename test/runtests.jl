@@ -22,6 +22,7 @@ end
         include_isolated(:VerifyClosedOrbit, "verify_closed_orbit.jl")
         include_isolated(:VerifyTimeDependence, "verify_time_dependence.jl")
         include_isolated(:VerifyEnzymeCompatibility, "verify_enzyme_compat.jl")
+        include_isolated(:VerifyEnzymeOptics, "verify_enzyme_optics.jl")
         include_isolated(:VerifyElements, "verify_elements.jl")
         include_isolated(:VerifyTracking, "verify_tracking.jl")
         include_isolated(:VerifyObserve, "verify_observe.jl")

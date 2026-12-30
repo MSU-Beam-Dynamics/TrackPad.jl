@@ -409,6 +409,40 @@ Mline = transfer_map(Lattice(AbstractElement[qf, d, qd]), beam)   # any ordered 
 ``\delta_P`` and a map order, and return JuTrack-shaped results; `wrt=:deltae`
 switches the offset to the stored coordinate.
 
+### Derivatives with respect to lattice parameters
+
+Enzyme differentiates `twiss`, `getchrom` and [`tpsa_map`](@ref) with respect to anything the
+lattice is built from. Put the parameters in a vector, build the lattice inside the function, and
+write the results into another vector:
+
+```julia
+using Enzyme
+
+function optics!(out, p, beam)
+    cell = Lattice(AbstractElement[Quadrupole(0.25, p[1]), Drift(1.0),
+                                   Quadrupole(0.25, p[2]), Drift(1.0)]; periodic=true)
+    tw = twiss(cell, beam)
+    out[1] = tw.tunex; out[2] = tw.betax[1]; out[3] = tw.chromx
+    return nothing
+end
+
+p = [1.2, -1.2]; out = zeros(3); dout = zeros(3)
+autodiff(set_runtime_activity(Forward), Const(optics!), Const,
+         Duplicated(out, dout), Duplicated(p, [1.0, 0.0]), Const(beam))
+dout                              # ∂(Qx, βx, ξx)/∂p[1]
+```
+
+- The first call compiles for one to three minutes; it depends on the number of different element
+  types, not on the length of the ring. `method=:fd` compiles in well under a minute.
+- The derivative includes the change of the closed orbit, also with respect to a corrector that
+  is off. Outside a derivative the orbit search is skipped if the starting orbit closes already.
+- `second_order=true` and `detuning=true` work. `radiation_integrals`, `slices`, `max_step` and
+  `sample_integrator_steps` split the magnets, which Enzyme cannot compile; they are an error.
+- Results that were not requested are an error too, not `nothing`, inside a derivative.
+- Give the keywords of `twiss` as literals or from a `const`. From a global variable that is not
+  `const` they can crash Enzyme.
+- Reverse mode, one pass for all parameters, works with `method=:fd`.
+
 ## TPSA Transfer Maps
 
 TrackPad's element kernels run on the truncated power series of

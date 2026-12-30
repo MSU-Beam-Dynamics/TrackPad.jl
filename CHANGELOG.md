@@ -8,6 +8,7 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Added
 
+- Guide: derivatives of the optics with respect to lattice parameters with Enzyme.
 - `benchmark/run.sh`: tracking benchmark on the CPU, Metal and CUDA GPUs, with a LaTeX table.
 - **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
   with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
@@ -27,6 +28,10 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **`detuning=true` was wrong with the default `method=:tpsa` when the closed orbit is not zero**,
   with orbit errors or off momentum: the Taylor map was iterated about the wrong point. A kick of
   10 µrad could change ∂Q/∂J from 0.01 to -1700. `method=:fd` was right.
+- **Enzyme could not differentiate the periodic `twiss` and `getchrom`.** Both work now, with
+  `second_order` and `detuning`. The derivative includes the change of the closed orbit, and the
+  tune of the amplitude detuning ends with two Newton steps, because the derivative of a search is
+  zero. The optional results of `TwissResult` read as before, but are stored as vectors.
 - **Enzyme could not differentiate a Taylor map that contains a quadrupole, sextupole, octupole or
   bend** (`IllegalTypeAnalysisException`, Enzyme 0.13.201): the fringe kick changed the type of its
   variables. The derivatives of map coefficients with respect to the parameters of the lattice work
