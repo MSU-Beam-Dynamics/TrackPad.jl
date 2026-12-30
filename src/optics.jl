@@ -131,11 +131,58 @@ struct TwissResult{T}
     slip::Union{Nothing,T}
     chromx::Union{Nothing,T}
     chromy::Union{Nothing,T}
-    chrom2x::Union{Nothing,T}
-    chrom2y::Union{Nothing,T}
-    radiation::Union{Nothing,NamedTuple{(:I1, :I2, :I3, :I4, :I5),NTuple{5,T}}}
-    detuning::Union{Nothing,SMatrix{2,2,T,4}}
+    # The results on request: `chrom2x`, `chrom2y`, `radiation` and `detuning`. The vectors
+    # are empty when not requested. Enzyme cannot handle a struct that stores an optional
+    # `NamedTuple` or `SMatrix`.
+    _chrom2::Vector{T}
+    _radiation::Vector{T}
+    _detuning::Vector{T}
 end
+
+@inline function Base.getproperty(tw::TwissResult{T}, name::Symbol) where T
+    if name === :chrom2x
+        return _requested(v -> v[1], getfield(tw, :_chrom2), name)
+    elseif name === :chrom2y
+        return _requested(v -> v[2], getfield(tw, :_chrom2), name)
+    elseif name === :radiation
+        return _requested(v -> (I1=v[1], I2=v[2], I3=v[3], I4=v[4], I5=v[5]),
+                          getfield(tw, :_radiation), name)
+    elseif name === :detuning
+        return _requested(v -> SMatrix{2,2,T,4}(v[1], v[2], v[3], v[4]),
+                          getfield(tw, :_detuning), name)
+    end
+    return getfield(tw, name)
+end
+
+# `nothing` if not requested. Inside an Enzyme derivative the value has to have one type.
+@inline function _requested(read::F, values::Vector, name::Symbol) where F
+    if isempty(values)
+        _within_autodiff() && throw(ArgumentError("twiss: `$name` was not requested"))
+        return nothing
+    end
+    return read(values)
+end
+
+Base.propertynames(::TwissResult) =
+    (filter(name -> !startswith(string(name), "_"), fieldnames(TwissResult))...,
+     :chrom2x, :chrom2y, :radiation, :detuning)
+
+@noinline function _as_vector(::Type{T}, values) where T
+    v = Vector{T}(undef, length(values))
+    for i in eachindex(v)
+        v[i] = values[i]
+    end
+    return v
+end
+
+# True inside a derivative taken with Enzyme; the Enzyme extension adds the method that knows.
+@inline _within_autodiff() = _within_autodiff(Val(:enzyme))
+@inline _within_autodiff(::Val) = false
+
+# The periodic dispersion: (1 - M44) D = M[1:4, 6]. The matrices have a fixed size because `\`
+# of a `Matrix` contains a QR branch that Enzyme cannot compile.
+@inline _periodic_dispersion(M::AbstractMatrix{T}) where T =
+    (I - SMatrix{4,4,T}(@view M[1:4, 1:4])) \ SVector{4,T}(@view M[1:4, 6])
 
 """
     transition_gamma(tw::TwissResult) -> γ_tr
@@ -576,7 +623,7 @@ end
 # one-turn Jacobian `M` about `ref` extrapolated by ΔδE. Saves one Newton
 # iteration (one Taylor-map turn) per off-momentum evaluation.
 function _dispersion_seed(M::AbstractMatrix{T}, ref::SVector{6,T}, ΔδE::T) where T
-    D = (I - @view(M[1:4, 1:4])) \ @view(M[1:4, 6])
+    D = _periodic_dispersion(M)
     return SVector{6,T}(ref[1] + D[1] * ΔδE, ref[2] + D[2] * ΔδE,
                         ref[3] + D[3] * ΔδE, ref[4] + D[4] * ΔδE, ref[5], ref[6] + ΔδE)
 end
@@ -694,6 +741,11 @@ function _numerical_jacobian(f::Function, x::Vector{T}; h::T=T(1e-6)) where T
     return J, y0
 end
 
+# `A \ b` for the 4-D and the 6-D orbit, with fixed sizes for Enzyme.
+_newton_step(A, b) = length(b) == 4 ? _newton_step(A, b, Val(4)) : _newton_step(A, b, Val(6))
+_newton_step(A, b, ::Val{N}) where N =
+    Vector(SMatrix{N,N,eltype(A)}(A) \ SVector{N,eltype(b)}(b))
+
 """
     _newton_closed_orbit(f, x0, tol, maxiter, h, reg, strict, label) -> Vector
 
@@ -714,15 +766,19 @@ function _newton_closed_orbit(f::Function, x0::Vector{T}, tol::T, maxiter::Int,
     tol > zero(T) || throw(ArgumentError("tol must be positive"))
     x = copy(x0)
     eye = Matrix{T}(I, length(x), length(x))
+    # The Newton step carries the change of the orbit with the parameters, so a derivative
+    # takes one more from the converged orbit, also when `x0` closes already.
+    done = !_within_autodiff()
 
     for _ in 1:maxiter
         J, x_out = _numerical_jacobian(f, x; h=h)
         Δ = x_out .- x
         residual = norm(Δ)
         if residual < tol
-            return x
+            done && return x
+            done = true
         end
-        Δx = (eye - J + reg * eye) \ Δ
+        Δx = _newton_step(eye - J + reg * eye, Δ)
         all(isfinite, Δx) || break
         x .+= Δx
     end
@@ -835,7 +891,8 @@ function _element_jacobians(lat::Lattice, beam::Beam{T},
         jacobians[i] = _element_jacobian(elem, r, β_inv, h)
         r = pass!(elem, r, β_inv)
     end
-    return s, jacobians, r
+    # `pass!` of an `AbstractElement` has no known type; the result needs one for Enzyme.
+    return s, jacobians, SVector{6,T}(r)::SVector{6,T}
 end
 
 """
@@ -957,7 +1014,13 @@ function twiss(lat::Lattice, beam::Beam{T};
     δE = reference[6]
     scale = T(_dispersion_scale(δE, β0, wrt))
 
-    sampled_lat = if sample_integrator_steps || max_step !== nothing || slices > 1
+    resampled = sample_integrator_steps || max_step !== nothing || slices > 1
+    if _within_autodiff() && (resampled || radiation_integrals)
+        # The pieces of a magnet are values too large for Enzyme's type analysis.
+        throw(ArgumentError("twiss: `slices`, `max_step`, `sample_integrator_steps` and " *
+            "`radiation_integrals` split the magnets, which Enzyme cannot differentiate"))
+    end
+    sampled_lat = if !_within_autodiff() && resampled
         refine_lattice(lat; sample_integrator_steps, max_step, slices)
     else
         lat
@@ -971,9 +1034,10 @@ function twiss(lat::Lattice, beam::Beam{T};
         # Jacobian pass also returns the orbit after one turn, so when `reference`
         # already closes (a ring without orbit errors, or an orbit found earlier)
         # no separate Newton solve is run; the closed-orbit solve is on `lat`, so
-        # the shortcut applies only when the optics are not resampled.
+        # the shortcut applies only when the optics are not resampled. A derivative
+        # needs the solve: it carries the change of the orbit with the parameters.
         s, Jlist, rend = _optics_jacobians(sampled_lat, beam, ref, h, mth)
-        if sampled_lat !== lat || maximum(abs(rend[i] - ref[i]) for i in 1:4) >= T(1e-13)
+        if _within_autodiff() || sampled_lat !== lat || maximum(abs(rend[i] - ref[i]) for i in 1:4) >= T(1e-13)
             _, ref = _closed_orbit_jacobian(lat, beam, δE, reference, h, mth)
             s, Jlist, _ = _optics_jacobians(sampled_lat, beam, ref, h, mth)
         end
@@ -994,7 +1058,7 @@ function twiss(lat::Lattice, beam::Beam{T};
     if periodic
         betax[1], alphax[1], _, _ = _twiss_from_2x2(@view M[1:2, 1:2])
         betay[1], alphay[1], _, _ = _twiss_from_2x2(@view M[3:4, 3:4])
-        DE[:, 1] .= (I - @view(M[1:4, 1:4])) \ @view(M[1:4, 6])
+        DE[:, 1] .= _periodic_dispersion(M)
     elseif entrance isa optics4DUC
         betax[1] = T(entrance.optics_x.beta); alphax[1] = T(entrance.optics_x.alpha)
         betay[1] = T(entrance.optics_y.beta); alphay[1] = T(entrance.optics_y.alpha)
@@ -1023,14 +1087,17 @@ function twiss(lat::Lattice, beam::Beam{T};
     dy  = DE[3, :] .* scale; dpy = DE[4, :] .* scale
     C0 = s[end]
 
-    rad = radiation_integrals ?
-        _radiation_integrals(sampled_lat, beam, ref, h, mth, betax, alphax, DE, scale) : nothing
+    rad = if !_within_autodiff() && radiation_integrals
+        _as_vector(T, _radiation_integrals(sampled_lat, beam, ref, h, mth, betax, alphax, DE, scale))
+    else
+        T[]
+    end
 
     if !periodic
         return TwissResult{T}(false, method, s, betax, alphax, betay, alphay, mux, muy,
                               (mux[end] - mux[1]) / T(2π), (muy[end] - muy[1]) / T(2π),
                               dx, dpx, dy, dpy, C0,
-                              nothing, nothing, nothing, nothing, nothing, nothing, rad, nothing)
+                              nothing, nothing, nothing, nothing, T[], rad, T[])
     end
 
     qx, qy = _tune_from_map(M)
@@ -1051,19 +1118,17 @@ function twiss(lat::Lattice, beam::Beam{T};
                               centered=true, wrt=wrt, method=method)
     # (the on-momentum tune must come from `lat` itself, like the ±dpp2 ones;
     # a resampled lattice integrates slightly differently)
-    chrom2x, chrom2y = if second_order
-        _second_order_chromaticity(lat, beam, ref, h, dpp2, wrt, mth;
-                                   M0=(sampled_lat === lat ? M : nothing))
-    else
-        nothing, nothing
-    end
+    chrom2 = second_order ?
+        _as_vector(T, _second_order_chromaticity(lat, beam, ref, h, dpp2, wrt, mth;
+                                                 M0=(sampled_lat === lat ? M : nothing))) : T[]
 
-    det = detuning ? _amplitude_detuning(lat, beam, ref, betax[1], alphax[1], betay[1], alphay[1],
-                                         qx, qy, detuning_actions, detuning_turns, mth) : nothing
+    det = detuning ?
+        _as_vector(T, _amplitude_detuning(lat, beam, ref, betax[1], alphax[1], betay[1], alphay[1],
+                                          qx, qy, detuning_actions, detuning_turns, mth)) : T[]
 
     return TwissResult{T}(true, method, s, betax, alphax, betay, alphay, mux, muy, qx, qy,
                           dx, dpx, dy, dpy, C0, alphac, slip, chromx, chromy,
-                          chrom2x, chrom2y, rad, det)
+                          chrom2, rad, det)
 end
 
 """
@@ -1210,7 +1275,7 @@ end
 """
 Fundamental frequency in turns⁻¹, in ``[0, 1)``, of a complex turn-by-turn
 signal: Hann-windowed DFT maximum on the grid, refined by golden-section search
-(Laskar's NAFF for the leading line). Resolution ≈ 1e-4/N² … 1e-9 for N = 1024.
+and two Newton steps (Laskar's NAFF for the leading line). Resolution ≈ 1e-4/N² … 1e-9 for N = 1024.
 """
 function _naff_tune(z::AbstractVector{<:Complex})
     N = length(z)
@@ -1235,7 +1300,23 @@ function _naff_tune(z::AbstractVector{<:Complex})
             d = lo + φ * (hi - lo); fd = amp(d)
         end
     end
-    return mod((lo + hi) / 2, 1.0)
+    # Newton steps on the maximum of |S(ν)|². The search only compares numbers, so its result
+    # is a constant for automatic differentiation; these steps depend on the signal. The first
+    # one leaves an error in the derivative that is large after the division by an action.
+    ν = (lo + hi) / 2
+    for _ in 1:2
+        S = S1 = S2 = zero(eltype(zw))
+        for n in 1:N
+            w = -2im * π * (n - 1)
+            t = zw[n] * cispi(-2ν * (n - 1))
+            S += t; S1 += w * t; S2 += w * w * t
+        end
+        slope = real(conj(S) * S1)
+        curvature = abs2(S1) + real(conj(S) * S2)
+        curvature < 0 || break
+        ν -= slope / curvature
+    end
+    return mod(ν, 1.0)
 end
 
 # Choose between ν and 1−ν the branch closest to the linear tune q.
@@ -1307,7 +1388,7 @@ function periodicEdwardsTengTwiss(lat_in, dp::Real, order::Integer;
     T = eltype(M)
     beam = _beam_from_energy_mass(E0, m0)
     δE = _reference6(T, dp, orb, beam.beta, wrt)[6]
-    D = _dispersion_scale(δE, beam.beta, wrt) .* ((I - @view(M[1:4, 1:4])) \ @view(M[1:4, 6]))
+    D = _dispersion_scale(δE, beam.beta, wrt) .* _periodic_dispersion(M)
     return optics4DUC(optics2D(bx, ax, zero(T), D[1], D[2]),
                       optics2D(by, ay, zero(T), D[3], D[4]))
 end

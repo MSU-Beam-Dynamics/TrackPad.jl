@@ -245,4 +245,7 @@ function TrackPad.batch_hessian!(
     return hessian
 end
 
+# Replaced by `true` when Enzyme compiles a derivative; see `_newton_closed_orbit` for the use.
+@inline TrackPad._within_autodiff(::Val{:enzyme}) = Enzyme.within_autodiff()
+
 end # module TrackPadEnzymeExt

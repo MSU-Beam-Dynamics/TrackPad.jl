@@ -183,20 +183,25 @@ function _optics_jacobians(lat::Lattice, beam::Beam{T}, ref::SVector{6,T},
         jacobians[i] = J
         r = SVector{6,T}(c...)
     end
-    return s, jacobians, r
+    return s, jacobians, SVector{6,T}(r)::SVector{6,T}      # typed for Enzyme
 end
 
 # Newton iteration on the exact order-1 map. Returns the closed orbit (with the
 # z of `reference`) and the one-turn Jacobian about it, which the last
-# iteration has already computed.
+# iteration has already computed. A derivative takes one more step from the converged
+# orbit: the step carries the change of the orbit with the parameters.
 function _closed_orbit_jacobian(lat::Lattice, beam::Beam{T}, δE::T,
                                 reference::SVector{6,T}, h::T, ::Val{:tpsa}) where T
     r = SVector{6,T}(reference[1], reference[2], reference[3], reference[4], reference[5], δE)
     tol = T(1e-14)
+    done = !_within_autodiff()
     for _ in 1:30
         c, M = _tpsa_linear(q -> linepass(lat, q, beam), r)
         res = SVector{4,T}(c[1] - r[1], c[2] - r[2], c[3] - r[3], c[4] - r[4])
-        maximum(abs, res) < tol && return M, r
+        if maximum(abs, res) < tol
+            done && return M, r
+            done = true
+        end
         A = SMatrix{4,4,T}(@view M[1:4, 1:4]) - I
         dx = A \ res
         r = SVector{6,T}(r[1] - dx[1], r[2] - dx[2], r[3] - dx[3], r[4] - dx[4], reference[5], δE)
@@ -230,13 +235,17 @@ function _getchrom_tpsa(lat::Lattice, beam::Beam{T}, ::Val{:tpsa};
     # the mixed second-order coefficients (a diagonal x_j² coefficient is ½∂²f).
     # `reference` is usually already the closed orbit (periodic_twiss passes
     # it, and a ring without orbit errors has x_co = 0), in which case the
-    # constant term of this map confirms it and no Newton solve is needed.
+    # constant term of this map confirms it and no Newton solve is needed, except
+    # for a derivative, which needs the change of the orbit.
     m = tpsa_map(lat, beam; order=2, closed_orbit=collect(ref))
-    if maximum(abs(cst(m[i]) - ref[i]) for i in 1:4) >= T(1e-14)
+    if _within_autodiff() || maximum(abs(cst(m[i]) - ref[i]) for i in 1:4) >= T(1e-14)
         _, ref = _closed_orbit_jacobian(lat, beam, δE, ref, zero(T), Val(:tpsa))
         m = tpsa_map(lat, beam; order=2, closed_orbit=collect(ref))
     end
-    M = [element(m[i], _E6[j]) for i in 1:6, j in 1:6]
+    M = Matrix{T}(undef, 6, 6)
+    for j in 1:6, i in 1:6
+        M[i, j] = element(m[i], _E6[j])
+    end
     dM = [Matrix{T}(undef, 6, 6) for _ in 1:6]
     for k in 1:6, i in 1:6, j in 1:6
         dM[k][i, j] = j == k ? 2 * element(m[i], 2 .* _E6[j]) : element(m[i], _E6[j] .+ _E6[k])
@@ -267,7 +276,7 @@ function _amplitude_detuning(lat::Lattice, beam::Beam{T}, ref::SVector{6,T},
     function turns!(buf, r0)
         d = collect(r0 .- ref)                       # map variables are offsets from the closed orbit
         @inbounds for n in 1:size(buf, 1)
-            d = [m[i](d...) for i in 1:6]
+            d = [m[i](d...) - ref[i] for i in 1:6]   # the map returns coordinates, not offsets
             buf[n, 1] = d[1] + ref[1]; buf[n, 2] = d[2] + ref[2]
             buf[n, 3] = d[3] + ref[3]; buf[n, 4] = d[4] + ref[4]
         end
