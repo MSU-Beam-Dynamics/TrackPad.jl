@@ -281,7 +281,7 @@ function _amplitude_detuning(lat::Lattice, beam::Beam{T}, ref::SVector{6,T},
     function turns!(buf, r0)
         d = collect(r0 .- ref)                       # map variables are offsets from the closed orbit
         @inbounds for n in 1:size(buf, 1)
-            d = [m[i](d...) for i in 1:6]
+            d = [m[i](d...) - ref[i] for i in 1:6]   # the map returns coordinates, not offsets
             buf[n, 1] = d[1] + ref[1]; buf[n, 2] = d[2] + ref[2]
             buf[n, 3] = d[3] + ref[3]; buf[n, 4] = d[4] + ref[4]
         end

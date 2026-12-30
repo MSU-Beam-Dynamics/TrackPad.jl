@@ -24,6 +24,9 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Fixed
 
+- **`detuning=true` was wrong with the default `method=:tpsa` when the closed orbit is not zero**,
+  with orbit errors or off momentum: the Taylor map was iterated about the wrong point. A kick of
+  10 µrad could change ∂Q/∂J from 0.01 to -1700. `method=:fd` was right.
 - **Enzyme could not differentiate a Taylor map that contains a quadrupole, sextupole, octupole or
   bend** (`IllegalTypeAnalysisException`, Enzyme 0.13.201): the fringe kick changed the type of its
   variables. The derivatives of map coefficients with respect to the parameters of the lattice work

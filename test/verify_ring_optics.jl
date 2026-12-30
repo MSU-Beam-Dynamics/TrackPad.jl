@@ -282,3 +282,23 @@ end
     @test length(twm.s) == (2 * 5 + 2 * 12 + 4 * 6) * 20 + 1
     @test_throws ArgumentError twiss(ring, ebeam; slices=0)
 end
+
+@testset "Amplitude detuning about a closed orbit that is not zero" begin
+    # The corrector of `arc_cell` moves the orbit; a momentum offset moves it further.
+    actions = (0.5e-7, 1.0e-7, 1.5e-7, 2.0e-7)
+    for dp in (0.0, 1e-3)
+        reference = SVector(0.0, 0.0, 0.0, 0.0, 0.0, dp)
+        tp, fd = (twiss(arc, pbeam; reference, detuning=true, detuning_actions=actions, method=m).detuning
+                  for m in (:tpsa, :fd))
+        @test tp ≈ fd rtol=1e-3
+    end
+end
+
+@testset "Results on request" begin
+    tw = twiss(arc, pbeam)
+    @test tw.chrom2x === tw.chrom2y === tw.radiation === tw.detuning === nothing
+    @test issubset((:betax, :chrom2x, :chrom2y, :radiation, :detuning), propertynames(tw))
+    full = twiss(arc, pbeam; second_order=true, radiation_integrals=true)
+    @test full.radiation isa NamedTuple{(:I1, :I2, :I3, :I4, :I5)}
+    @test full.chrom2x isa Float64
+end
