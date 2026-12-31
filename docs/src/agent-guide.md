@@ -31,6 +31,7 @@ the normative [Physics and Data Conventions](@ref conventions).
 | Compute closed orbit | `find_closed_orbit_4d/6d` | static vector |
 | Read PALS or MAD-X | `read_pals`, `read_madx` | `(Lattice, Beam)` |
 | Compute derivatives for many particles | Enzyme batch APIs | preallocated arrays |
+| Differentiate tracking or optics with respect to lattice parameters | `gradient(set_runtime_activity(Reverse), f, p)`; see "Enzyme" in each docstring | gradient of a scalar `f(p)` |
 | Compute a TPSA map | `tpsa_map` | six TPSA outputs |
 
 ## Minimal Correct Model

@@ -54,6 +54,16 @@ argument ``t = (z_\\mathrm{test} - z_\\mathrm{source})/c``. Returns zero for
 ``t > 0`` (causality: only sources ahead of a particle contribute). The wake
 potential itself is the convolution of this Green function with the bunch
 histogram of `r[5]`; see `docs/src/conventions.md`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(p) = wakefieldfunc_RLCWake(LongitudinalRLCWake(freq=1e9, Rshunt=p[1], Q0=p[2]), -1e-10)
+gradient(set_runtime_activity(Reverse), f, [1e6, 10.0])[1]      # ∂W/∂(Rshunt, Q0)
+```
 """
 @inline function wakefieldfunc_RLCWake(rlcwake::LongitudinalRLCWake{T}, t::T) where T
     Q0p = sqrt(rlcwake.Q0^2 - T(0.25))
@@ -148,6 +158,16 @@ Tabulated longitudinal wake **Green function** for the delay argument
 element's zero-delay guard applies. The wake potential itself is the
 convolution of this Green function with the bunch histogram of `r[5]`;
 see `docs/src/conventions.md`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(w) = wakefieldfunc(LongitudinalWake([0.0, 5e-9], w), -1e-9)
+gradient(set_runtime_activity(Reverse), f, [2.0, 1.0])[1]      # ∂W/∂(table)
+```
 """
 @inline function wakefieldfunc(elem::LongitudinalWake{T}, t::T) where T
     if t > zero(T)

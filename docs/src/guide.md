@@ -441,7 +441,59 @@ dout                              # ∂(Qx, βx, ξx)/∂p[1]
 - Results that were not requested are an error too, not `nothing`, inside a derivative.
 - Give the keywords of `twiss` as literals or from a `const`. From a global variable that is not
   `const` they can crash Enzyme.
-- Reverse mode, one pass for all parameters, works with `method=:fd`.
+- Reverse mode gives the derivatives with respect to all parameters in one pass, which pays off
+  from about seven parameters on. With 100 quadrupoles the gradient of a tune takes 0.4 s, and
+  forward mode 0.06 s for each of them. The first call compiles about twice as long as in forward
+  mode. `out` and `dout` change their roles: `dout` holds the weights of the results and is
+  overwritten, and the gradient is added to `dp`:
+
+  ```julia
+  dp = zero(p); weights = [1.0, 0.0, 0.0]
+  autodiff(set_runtime_activity(Reverse), Const(optics!), Const,
+           Duplicated(out, weights), Duplicated(p, dp), Const(beam))
+  dp                              # ∂Qx/∂p
+  ```
+- Build a long lattice with `push!` into an `AbstractElement[]`. Enzyme cannot compile a
+  comprehension whose elements have different types.
+
+### What Enzyme can differentiate
+
+The docstring of every tracking and analysis function has a section "Enzyme" with a short example.
+They all follow one pattern: a function `f` of a vector of parameters that returns one number.
+
+```julia
+using TrackPad, Enzyme, StaticArrays
+
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = track(fodo(k), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9); nturns=10)[1]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, ∂x/∂k2]
+```
+
+| Functions | Forward | Reverse |
+|:----------|:-------:|:-------:|
+| `track`, `track!`, `linepass`, `linepass!`, and `pass!` of every element, with radiation and longitudinal wakes | yes | yes |
+| `track!` and `batch_linepass!` with a `GPULattice` in CPU arrays | yes | yes |
+| `param_sweep_linepass!` in CPU arrays | yes | yes, but compiles for minutes |
+| `timed` elements, `materialize_lattice` | yes | no |
+| `refine_lattice` | only Julia 1.13 | no |
+| `track!` with `threaded=true`, `cpu_batch_linepass!` | yes | yes |
+| `transfer_map`, `one_turn_map`, `findm66`, `fastfindm66` and their `_refpts` forms | yes | yes |
+| `tpsa_map`, `polyseries_one_turn_map`, `polyseries_variables` | yes | yes |
+| `twiss`, `periodic_twiss`, `transport_twiss`, `twissline`, `twissring`, `transition_gamma` | yes | yes |
+| `gettune`, `getchrom`, `twissPropagate`, `periodicEdwardsTengTwiss` | yes | yes |
+| `find_closed_orbit_4d`, `find_closed_orbit_6d` | yes | yes |
+| `beam_covariance` | yes | yes |
+| `gaussian_distribution`, `matched_gaussian`, `matched_covariance`, `match_moments!`, `projected_emittances`, `eigenemittances` | no | no |
+| `total_length`, `spos`, `deltap_from_deltae`, `deltae_from_deltap` | yes | yes |
+| `gaussian_beam_field`, `faddeeva_w`, `beambeam_amplitude`, `wakefieldfunc`, `wakefieldfunc_RLCWake`, `physical_wake_scale` | yes | yes |
+
+- `batch_jacobian!`, `batch_hessian_vector_product!` and `batch_hessian!` are derivatives taken with
+  Enzyme already. They are the way to get derivatives on a GPU, and must not be differentiated again.
+- The table is for Enzyme 0.13.243 on Julia 1.12 and 1.13, checked against finite differences.
+- The derivative of a lost particle is zero although its coordinates are `NaN`, so an optimizer sees
+  a flat function there. Check the coordinates too.
+- Make a random bunch outside of the derivative, and take emittances from `beam_covariance`.
 
 ## TPSA Transfer Maps
 
@@ -624,6 +676,8 @@ still be seen.
 | `MethodError` constructing a multipole | Strength supplied as a keyword | Use `Quadrupole(L, k1)`, `Sextupole(L, k2)`, or `Octupole(L, k3)` |
 | RF cavity produces no kick | Direct cavity has `energy=0` | Set `energy=beam.energy` and `charge=beam.charge` |
 | GPU packing throws `ArgumentError` | Element or setting is unsupported | Keep that model on CPU or implement/test exact GPU support; do not remove physics silently |
+| `PolySeries has no known versions` when installing | TrackPad was added without PolySeries, which is not registered | Add both in one step, see [Installation](@ref) |
+| `Unsatisfiable requirements` for `Enzyme` | Enzyme is pinned below 0.13.243, or another package needs an older one | `Pkg.free("Enzyme")`, or use a separate environment |
 | `Enzyme` missing in tests | `test/runtests.jl` was run directly | Use `julia --project=. -e 'using Pkg; Pkg.test()'` |
 | Cross-code chromaticity differs | Convention or bend-model mismatch | Record `wrt`, `method` (and `dpp` for `:fd`), the RF state, and the bend model — see [Bend models](@ref bend_models) |
 | Metal type error | Metal does not support `Float64` kernels | Use `Float32` on Metal or `Float64` CPU/CUDA |

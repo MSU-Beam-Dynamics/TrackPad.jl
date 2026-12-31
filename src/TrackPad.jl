@@ -103,6 +103,17 @@ export cpu_batch_linepass!
 
 Compute one tracking Jacobian per initial condition using Enzyme.
 Requires `using Enzyme`.
+
+# Enzyme
+
+This is already a derivative taken with Enzyme; do not differentiate it again.
+
+```julia
+using Enzyme
+gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+coordinates = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+batch_jacobian!(zeros(2, 6, 6), coordinates, gl)[1, 1, 2]      # ∂x/∂px of the first particle
+```
 """
 function batch_jacobian! end
 
@@ -111,6 +122,18 @@ function batch_jacobian! end
 
 Compute one tracking Hessian-vector product per initial condition.
 Requires `using Enzyme`.
+
+# Enzyme
+
+This is already a derivative taken with Enzyme; do not differentiate it again.
+
+```julia
+using Enzyme
+gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+coordinates = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+vectors = [1.0 0.0 0.0 0.0 0.0 0.0; 1.0 0.0 0.0 0.0 0.0 0.0]
+batch_hessian_vector_product!(zeros(2, 6, 6), coordinates, vectors, gl)[1, 5, 1]      # ∂²z/∂x² of the first particle
+```
 """
 function batch_hessian_vector_product! end
 
@@ -119,6 +142,17 @@ function batch_hessian_vector_product! end
 
 Compute the full tracking Hessian for each initial condition.
 Requires `using Enzyme`.
+
+# Enzyme
+
+This is already a derivative taken with Enzyme; do not differentiate it again.
+
+```julia
+using Enzyme
+gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+coordinates = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+batch_hessian!(zeros(2, 6, 6, 6), coordinates, gl)[1, 5, 1, 1]      # ∂²z/∂x² of the first particle
+```
 """
 function batch_hessian! end
 export batch_jacobian!, batch_hessian_vector_product!, batch_hessian!
@@ -134,6 +168,20 @@ export M_ELECTRON, M_PROTON
 The six TPSA coordinate variables about the origin, or about the expansion
 point `x0`, truncated at `order`. Sets the global PolySeries descriptor to
 `(6, order)`.
+
+# Enzyme
+
+Forward and reverse mode, also with respect to `x0`:
+
+```julia
+using Enzyme, PolySeries, StaticArrays
+line = Lattice(AbstractElement[Sextupole(0.2, 8.0), Drift(1.0)])
+function f(x)
+    r = polyseries_variables(SVector(x[1], 0.0, 0.0, 0.0, 0.0, 0.0))
+    return element(linepass(line, r, Beam(3e9))[2], [1, 0, 0, 0, 0, 0])
+end
+gradient(set_runtime_activity(Reverse), f, [1e-3])[1]      # [∂M21/∂x] of the feed-down
+```
 """
 function polyseries_variables end
 
@@ -143,6 +191,18 @@ function polyseries_variables end
 Track the TPSA variables from [`polyseries_variables`](@ref) once through `lat`.
 Equivalent to [`tpsa_map`](@ref) with `closed_orbit = r0`; kept for the
 JuTrack-style call signature.
+
+# Enzyme
+
+Forward and reverse mode, as for [`tpsa_map`](@ref):
+
+```julia
+using Enzyme, PolySeries
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = element(polyseries_one_turn_map(fodo(k), Beam(3e9))[1], [0, 1, 0, 0, 0, 0])
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k
+```
 """
 function polyseries_one_turn_map end
 export polyseries_variables, polyseries_one_turn_map

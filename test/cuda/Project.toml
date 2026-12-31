@@ -13,6 +13,6 @@ TrackPad = {path = "../.."}
 [compat]
 PolySeries = "0.1"
 CUDA = "5"
-Enzyme = "0.13"
+Enzyme = "0.13.243"
 StaticArrays = "1.9"
 julia = "1.12"

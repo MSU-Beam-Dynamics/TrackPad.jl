@@ -274,6 +274,10 @@ The CPU tracking loops and the packed kernels of `src/gpu.jl` ask the same
 question after every element. A comparison with `NaN` is false, so the limits
 are written as what a particle must meet to stay; they are taken in the type of
 the coordinates because a Metal kernel has no `Float64`.
+
+# Enzyme
+
+The result is a `Bool` and has no derivative.
 """
 @inline function check_lost(r::AbstractVector{T}) where T<:Real
     coord = T(COORD_LIMIT)
@@ -292,11 +296,27 @@ to coordinates `r`.  Supports mixed types: element params T, coordinates S.
 @inline function apply_misalignment(r::SVector{6,S}, t::SVector{6,T},
                                      R::SMatrix{6,6,T,36}) where {T,S}
     r_new = SVector(r[1]+t[1], r[2]+t[2], r[3]+t[3], r[4]+t[4], r[5]+t[5], r[6]+t[6])
-    return R * r_new
+    return _rotate(R, r_new)
 end
 
 @inline function apply_misalignment(r::SVector{6,S}, t::SVector{6,T}) where {T,S}
     return SVector(r[1]+t[1], r[2]+t[2], r[3]+t[3], r[4]+t[4], r[5]+t[5], r[6]+t[6])
+end
+
+# `R * r` for the rotation of a misaligned element. The product of a static matrix is written out,
+# which for series is 66 operations of the size of a function at every call, and every magnet
+# has two. Enzyme fails on that or takes minutes; as a loop of its own it compiles once.
+@inline _rotate(R::SMatrix{6,6,T,36}, r::SVector{6,<:Real}) where T = R * r
+@noinline function _rotate(R::SMatrix{6,6,T,36}, r::SVector{6,S}) where {T,S}
+    q = Vector{S}(undef, 6)
+    for i in 1:6
+        a = R[i, 1] * r[1]
+        for j in 2:6
+            a = a + R[i, j] * r[j]
+        end
+        q[i] = a
+    end
+    return SVector{6,S}(q[1], q[2], q[3], q[4], q[5], q[6])
 end
 
 # =============================================================================
@@ -318,6 +338,16 @@ used for comparisons with codes that approximate the drift.
 
 # Returns
 - Updated coordinates as `SVector{6,promote_type(S,T)}`
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme, StaticArrays
+f(L) = drift6(SVector(1e-3, 1e-4, 0.0, 0.0, 0.0, 0.0), L[1])[1]
+gradient(set_runtime_activity(Reverse), f, [1.0])[1]      # [∂x/∂L]
+```
 """
 @inline drift6(r::SVector{6,S}, L::T, beti::T=one(T)) where {T<:Real,S} =
     drift6(r, L, beti, Val(USE_EXACT_HAMILTONIAN))
@@ -378,12 +408,22 @@ end
     pass!(elem::Drift, r::SVector{6,T}, beti=1.0) -> SVector{6,T}
 
 Track particle through a Drift element.
+
+# Enzyme
+
+Forward and reverse mode, like `pass!` of all other elements:
+
+```julia
+using Enzyme, StaticArrays
+f(k) = pass!(Quadrupole(0.25, k[1]), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0))[2]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂px/∂k1]
+```
 """
 function pass!(elem::Drift{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # Drift
@@ -391,7 +431,7 @@ function pass!(elem::Drift{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -736,6 +776,16 @@ Apply thin multipole kick to particle.
 - `polynom_b`: Normal multipole coefficients (SVector)
 - `L`: Effective kick length
 - `max_order`: Maximum multipole order to apply
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme, StaticArrays
+f(k) = strthinkick(SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), SVector(0.0, 0.0), SVector(0.0, k[1]), 0.25, 1)[2]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂px/∂k1]
+```
 """
 @inline function strthinkick(r::SVector{6,S},
                              polynom_a::SVector{N,T},
@@ -769,6 +819,16 @@ end
 
 4th-order Yoshida symplectic integrator for thick multipole elements.
 Drift-Kick-Drift-Kick-Drift-Kick-Drift pattern per step.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme, StaticArrays
+f(k) = symplectic4_pass(SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), 0.25, SVector(0.0, 0.0), SVector(0.0, k[1]), 1, 4, 1.0)[2]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂px/∂k1]
+```
 """
 @inline function symplectic4_pass(r::SVector{6,S},
                                    L::T,
@@ -973,7 +1033,7 @@ function _pass_quadrupole(elem::Quadrupole{T,N}, r::SVector{6,S}, beti::T,
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # Prepare polynomial coefficients (k1 goes to polynom_b[2])
@@ -1025,7 +1085,7 @@ function _pass_quadrupole(elem::Quadrupole{T,N}, r::SVector{6,S}, beti::T,
 
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
 
@@ -1049,7 +1109,7 @@ function _pass_sextupole(elem::Sextupole{T,N}, r::SVector{6,S}, beti::T,
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # k2 goes to polynom_b[3] (with factor 1/2 for standard normalization)
@@ -1086,7 +1146,7 @@ function _pass_sextupole(elem::Sextupole{T,N}, r::SVector{6,S}, beti::T,
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1110,7 +1170,7 @@ function _pass_octupole(elem::Octupole{T,N}, r::SVector{6,S}, beti::T,
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # k3 goes to polynom_b[4] (with factor 1/6 for standard normalization)
@@ -1147,7 +1207,7 @@ function _pass_octupole(elem::Octupole{T,N}, r::SVector{6,S}, beti::T,
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1336,7 +1396,7 @@ function pass!(elem::Solenoid{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     ks = elem.ks
@@ -1371,7 +1431,7 @@ function pass!(elem::Solenoid{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1391,7 +1451,7 @@ function pass!(elem::Corrector{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     momentum = _momentum_norm(r[6], beti)
@@ -1409,7 +1469,7 @@ function pass!(elem::Corrector{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1431,7 +1491,7 @@ function pass!(elem::ThinMultipole{T,N}, r::SVector{6,S}, beti::T=one(T)) where 
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # The strengths are integrated, so the kick does not depend on the length: it
@@ -1444,7 +1504,7 @@ function pass!(elem::ThinMultipole{T,N}, r::SVector{6,S}, beti::T=one(T)) where 
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1481,7 +1541,7 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
     # Apply entrance misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     # Calculate inverse bending radius
@@ -1537,7 +1597,7 @@ function _pass_sbend(elem::SBend{T,N}, r::SVector{6,S}, beti::T,
     
     # Apply exit misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1800,7 +1860,7 @@ function _pass_exact_sbend(elem::ExactSBend{T,N}, r::SVector{6,S}, beti::T,
     # Entrance Misalignment
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     
     irho = elem.angle / elem.L
@@ -1871,7 +1931,7 @@ function _pass_exact_sbend(elem::ExactSBend{T,N}, r::SVector{6,S}, beti::T,
     
     # Exit Misalignment
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     r = apply_misalignment(r, elem.t2)
     
@@ -1886,11 +1946,11 @@ end
 function pass!(elem::DriftSC{T,N}, r::SVector{6,S}, beti::T=one(T)) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     r = drift6(r, elem.L, beti)
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -1906,7 +1966,7 @@ function _pass_quadrupole_sc(elem::QuadrupoleSC{T,N}, r::SVector{6,S}, beti::T,
                              radctx) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
 
     polynom_b = _sc_polynom_b(elem)
@@ -1922,7 +1982,7 @@ function _pass_quadrupole_sc(elem::QuadrupoleSC{T,N}, r::SVector{6,S}, beti::T,
          symplectic4_radiation_pass(r, elem.L, polynom_a, polynom_b, zero(T), order, elem.num_int_steps, radctx, mode))
 
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -1934,7 +1994,7 @@ function _pass_sextupole_sc(elem::SextupoleSC{T,N}, r::SVector{6,S}, beti::T,
                             radctx) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     pb = _sc_polynom_b(elem); order = clamp(elem.max_order, 0, 3)
     mode = _check_radiation_mode(elem.rad)
@@ -1942,7 +2002,7 @@ function _pass_sextupole_sc(elem::SextupoleSC{T,N}, r::SVector{6,S}, beti::T,
         (radctx === nothing ? throw(ArgumentError("radiation-enabled SextupoleSC requires linepass/track with a Beam")) :
          symplectic4_radiation_pass(r, elem.L, elem.polynom_a, pb, zero(T), order, elem.num_int_steps, radctx, mode))
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -1954,7 +2014,7 @@ function _pass_octupole_sc(elem::OctupoleSC{T,N}, r::SVector{6,S}, beti::T,
                            radctx) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
     pb = _sc_polynom_b(elem); order = clamp(elem.max_order, 0, 3)
     mode = _check_radiation_mode(elem.rad)
@@ -1962,7 +2022,7 @@ function _pass_octupole_sc(elem::OctupoleSC{T,N}, r::SVector{6,S}, beti::T,
         (radctx === nothing ? throw(ArgumentError("radiation-enabled OctupoleSC requires linepass/track with a Beam")) :
          symplectic4_radiation_pass(r, elem.L, elem.polynom_a, pb, zero(T), order, elem.num_int_steps, radctx, mode))
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -1974,7 +2034,7 @@ function _pass_sbend_sc(elem::SBendSC{T,N}, r::SVector{6,S}, beti::T,
                         radctx) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
 
     if iszero(elem.L)
@@ -2001,7 +2061,7 @@ function _pass_sbend_sc(elem::SBendSC{T,N}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -2101,7 +2161,7 @@ function pass!(elem::LBend{T,N}, r::SVector{6,S}, beti::T=one(T),
                ctx::Union{Nothing,RadiationContext}=nothing, mode::Int=0) where {T,N,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
 
     if iszero(elem.L)
@@ -2120,7 +2180,7 @@ function pass!(elem::LBend{T,N}, r::SVector{6,S}, beti::T=one(T),
     r = edge_fringe_exit(r, irho, elem.e2, elem.fint2, elem.full_gap, 1, beti)
 
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -2556,7 +2616,7 @@ function _pass_wiggler(elem::Wiggler{T,N,V}, r::SVector{6,S}, beti::T,
                        radctx) where {T,N,V,S}
     r = apply_misalignment(r, elem.t1)
     if !iszero(elem.r1)
-        r = elem.r1 * r
+        r = _rotate(elem.r1, r)
     end
 
     mode = _check_radiation_mode(elem.rad)
@@ -2575,7 +2635,7 @@ function _pass_wiggler(elem::Wiggler{T,N,V}, r::SVector{6,S}, beti::T,
     end
 
     if !iszero(elem.r2)
-        r = elem.r2 * r
+        r = _rotate(elem.r2, r)
     end
     return apply_misalignment(r, elem.t2)
 end
@@ -2750,6 +2810,16 @@ Faddeeva function `w(z) = exp(-z^2) * erfc(-i z)` for any complex `z`.
 Weideman's N=48 rational approximation in the upper half-plane (relative error
 ~1e-14 in Float64), reflected to the lower half-plane with
 `w(z) = 2 exp(-z^2) - w(-z)`. Allocation-free and GPU-safe.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(z) = real(faddeeva_w(complex(z[1], z[2])))
+gradient(set_runtime_activity(Reverse), f, [0.7, 0.4])[1]      # ∂Re(w)/∂(Re z, Im z)
+```
 """
 @inline function faddeeva_w(z::Complex{T}) where {T<:Real}
     if imag(z) < zero(T)
@@ -2784,6 +2854,16 @@ origin, at transverse offset `(x, y)`. Normalization: for a round beam
 `r0` the classical radius of the weak-beam species, `q_w, q_s` the signed charges
 and `γ_w` the weak-beam Lorentz factor. Elliptical beams use Bassetti-Erskine;
 `sigmax == sigmay` (to 1e-10 relative) uses the closed round-beam form.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(p) = gaussian_beam_field(p[1], p[2], p[3], p[4])[1]
+gradient(set_runtime_activity(Reverse), f, [1e-4, 5e-5, 2e-4, 1e-4])[1]      # ∂Ex/∂(x, y, σx, σy)
+```
 """
 @inline gaussian_beam_field(x::Real, y::Real, sigmax::Real, sigmay::Real) =
     gaussian_beam_field(promote(x, y, sigmax, sigmay)...)

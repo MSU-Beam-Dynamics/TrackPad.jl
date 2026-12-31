@@ -1041,6 +1041,21 @@ Lost particles are written back as `NaN` (all 6 coordinates), as they are by
 element. More than one turn requires a periodic
 `GPULattice`. `batch_linepass!(coords, gl, nturns)` is the positional
 spelling.
+
+# Enzyme
+
+Forward and reverse mode on CPU arrays, with respect to the coordinates and the lattice:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+bunch = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+f(k) = sum(abs2, track!(copy(bunch), GPULattice(fodo(k), Beam(3e9); dtype=Float64); nturns=10)[:, 1])
+gradient(set_runtime_activity(Forward), f, [1.2, -1.2])[1]      # ∂(Σx²)/∂k
+```
+
+Reverse mode compiles for about a minute. On a GPU use [`batch_jacobian!`](@ref).
 """
 function track!(coords::AbstractMatrix{T}, gl::GPULattice{T};
                 nturns::Integer=1) where T
@@ -1065,6 +1080,19 @@ end
     batch_linepass!(coords, gl::GPULattice, nturns = 1) -> coords
 
 Positional spelling of [`track!(coords, gl; nturns)`](@ref track!).
+
+# Enzyme
+
+Forward and reverse mode on CPU arrays:
+
+```julia
+using Enzyme
+gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+f(r) = batch_linepass!(copy(r), gl)[1, 1]
+gradient(set_runtime_activity(Forward), f, [1e-3 0.0 0.0 0.0 0.0 0.0])[1]      # ∂x/∂(x, px, y, py, z, δE)
+```
+
+For the derivatives of all coordinates of many particles use [`batch_jacobian!`](@ref).
 """
 batch_linepass!(coords::AbstractMatrix{T}, gl::GPULattice{T},
                 nturns::Integer = 1) where T = track!(coords, gl; nturns=nturns)
@@ -1086,6 +1114,19 @@ Track particles through N different lattice configurations simultaneously.
 If all configurations start from the same particle, replicate:
 ```julia
 in_r = repeat(r0', n_configs, 1)   # or use MtlArray(repeat(...))
+```
+
+# Enzyme
+
+Forward and reverse mode on CPU arrays, with respect to the coordinates and the varied
+values. Reverse mode compiles for about five minutes:
+
+```julia
+using Enzyme
+gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+in_r = repeat([1e-3 0.0 0.0 0.0 0.0 0.0], 3)
+f(k) = sum(abs2, param_sweep_linepass!(similar(in_r), in_r, ParamSweepLattice(gl, [(1, 2, k)]))[:, 1])
+gradient(set_runtime_activity(Forward), f, [1.1, 1.2, 1.3])[1]      # ∂(Σx²)/∂k
 ```
 """
 function param_sweep_linepass!(out::AbstractMatrix{T},
@@ -1116,6 +1157,19 @@ end
 
 Positional spelling of [`track!(coords, lat, beam; nturns, threaded=true)`](@ref track!):
 multi-threaded CPU tracking of a particle matrix, no GPU required.
+
+# Enzyme
+
+Forward and reverse mode. Copy the bunch inside the function, because it is overwritten:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+bunch = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+f(k) = sum(abs2, cpu_batch_linepass!(copy(bunch), fodo(k), Beam(3e9), 10)[:, 1])
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂(Σx²)/∂k
+```
 """
 cpu_batch_linepass!(coords::Matrix, lat::Lattice, beam::Beam = Beam(1.0e9),
                     nturns::Integer = 1; time::Real = 0, dt_turn::Real = 0,
@@ -1136,7 +1190,6 @@ function _threaded_track!(coords::Matrix{T}, lat::Lattice, beam::Beam, β_inv::T
     n = size(coords, 1)
     nan6 = SVector{6,T}(T(NaN), T(NaN), T(NaN), T(NaN), T(NaN), T(NaN))
     t = time
-    trn = turn
     # One chunk of particles per thread, each walking the element list.
     # `elements` is abstractly typed, so applying an element inside the
     # particle loop would cost a dynamic dispatch (and a heap-boxed SVector)
@@ -1151,6 +1204,9 @@ function _threaded_track!(coords::Matrix{T}, lat::Lattice, beam::Beam, β_inv::T
     partial = slots === nothing ? nothing :
               zeros(eltype(observed), 3, size(observed, 2), length(chunks))
     for k in 1:nturns
+        # Not a counter updated by `trn += 1`: the threaded loop reads it, so Julia
+        # would keep it in an untyped `Core.Box`, which Enzyme rejects on Julia 1.13.
+        trn = turn + Int(k) - 1
         ctx = TimeContext(t; turn=trn)
         elements = _resolved_elements(lat, ctx)
         Threads.@threads for ci in eachindex(chunks)
@@ -1162,7 +1218,6 @@ function _threaded_track!(coords::Matrix{T}, lat::Lattice, beam::Beam, β_inv::T
             @views observed[:, :, k] .= dropdims(sum(partial; dims=3); dims=3)
         end
         t += dt_turn
-        trn += 1
     end
     return nothing
 end

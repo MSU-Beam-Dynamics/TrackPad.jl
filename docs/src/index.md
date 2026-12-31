@@ -25,29 +25,33 @@ AI agents and integration tools should also read the [Agent Guide](@ref agent_gu
 
 ## Installation
 
-TrackPad is not yet in the General registry; install it from GitHub:
+| you need | version | for |
+|---|---|---|
+| Julia | 1.12 or newer | everything; tested on 1.12 and 1.13 |
+| Enzyme | 0.13.243 or newer (0.13 series) | derivatives only; not installed by default |
+
+TrackPad and [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl), which it needs
+for its optics, are not in the General registry yet. Install both from GitHub in one step:
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/MSU-Beam-Dynamics/TrackPad.jl")
+Pkg.add([PackageSpec(url = "https://github.com/MSU-Beam-Dynamics/PolySeries.jl"),
+         PackageSpec(url = "https://github.com/MSU-Beam-Dynamics/TrackPad.jl")])
+Pkg.add("StaticArrays")        # the examples write coordinates as an `SVector`
 ```
 
-TrackPad depends on [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl)
-(the truncated-power-series backend of the default optics method), which is
-also unregistered for now: add it first with
-`Pkg.add(url = "https://github.com/MSU-Beam-Dynamics/PolySeries.jl")`.
+For derivatives, also run `Pkg.add("Enzyme")`. Julia picks a version that works with TrackPad and
+upgrades an older one, unless you have pinned it.
 
 Optional capabilities are activated by loading their companion package
 alongside TrackPad — nothing else to configure:
 
 | capability | load | notes |
 |---|---|---|
-| batched derivatives | `using Enzyme` | registered |
+| derivatives | `using Enzyme` | 0.13.243 or newer |
 | NVIDIA GPU | `using CUDA` | `Float32`/`Float64` |
 | Apple GPU | `using Metal` | `Float32` only |
 | lattice plots | `using CairoMakie` (or another Makie backend) | `plot_lattice!` |
-
-Julia 1.12 or newer is required.
 
 ## Quick Start
 

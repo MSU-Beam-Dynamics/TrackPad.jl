@@ -127,20 +127,26 @@ struct TwissResult{T}
     dy::Vector{T}
     dpy::Vector{T}
     length::T
-    alphac::Union{Nothing,T}
-    slip::Union{Nothing,T}
-    chromx::Union{Nothing,T}
-    chromy::Union{Nothing,T}
-    # The results on request: `chrom2x`, `chrom2y`, `radiation` and `detuning`. The vectors
-    # are empty when not requested. Enzyme cannot handle a struct that stores an optional
-    # `NamedTuple` or `SMatrix`.
+    # The results that may be missing: `alphac`, `slip`, `chromx` and `chromy` of a ring, and on
+    # request `chrom2x`, `chrom2y`, `radiation` and `detuning`. The vectors are empty when there
+    # is no result. Enzyme cannot handle a struct that stores an optional `NamedTuple` or
+    # `SMatrix`, and with an optional number its reverse mode corrupts the memory.
+    _ring::Vector{T}
     _chrom2::Vector{T}
     _radiation::Vector{T}
     _detuning::Vector{T}
 end
 
 @inline function Base.getproperty(tw::TwissResult{T}, name::Symbol) where T
-    if name === :chrom2x
+    if name === :alphac
+        return _of_ring(v -> v[1], tw, name)
+    elseif name === :slip
+        return _of_ring(v -> v[2], tw, name)
+    elseif name === :chromx
+        return _of_ring(v -> v[3], tw, name)
+    elseif name === :chromy
+        return _of_ring(v -> v[4], tw, name)
+    elseif name === :chrom2x
         return _requested(v -> v[1], getfield(tw, :_chrom2), name)
     elseif name === :chrom2y
         return _requested(v -> v[2], getfield(tw, :_chrom2), name)
@@ -163,9 +169,19 @@ end
     return read(values)
 end
 
+# `nothing` for an open line, and an error inside an Enzyme derivative as above.
+@inline function _of_ring(read::F, tw::TwissResult, name::Symbol) where F
+    values = getfield(tw, :_ring)
+    if isempty(values)
+        _within_autodiff() && throw(ArgumentError("twiss: an open line has no `$name`"))
+        return nothing
+    end
+    return read(values)
+end
+
 Base.propertynames(::TwissResult) =
     (filter(name -> !startswith(string(name), "_"), fieldnames(TwissResult))...,
-     :chrom2x, :chrom2y, :radiation, :detuning)
+     :alphac, :slip, :chromx, :chromy, :chrom2x, :chrom2y, :radiation, :detuning)
 
 @noinline function _as_vector(::Type{T}, values) where T
     v = Vector{T}(undef, length(values))
@@ -190,6 +206,18 @@ end
 `1/sqrt(alphac)` of a periodic result; `Inf` when the momentum compaction is
 zero and `NaN` when it is negative (imaginary transition energy). Throws for
 the optics of an open line, which has no momentum compaction.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+arc(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.1),
+                                 Quadrupole(0.25, k[2]), Drift(0.5), SBend(1.0, 0.1)]; periodic=true)
+f(k) = transition_gamma(twiss(arc(k), Beam(3e9)))
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂γ_tr/∂k
+```
 """
 function transition_gamma(tw::TwissResult{T}) where T
     a = tw.alphac
@@ -282,6 +310,17 @@ end
 Finite-difference estimate of the 6x6 map through an open line or periodic
 ring, evaluated about `reference`. Like every optics function it ignores the
 magnets' `rad` flags: the map is that of the radiation-free machine.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(k) = transfer_map(line(k), Beam(3e9))[1, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂M12/∂k1]
+```
 """
 function transfer_map(lat::Lattice, beam::Beam{T};
                       reference::SVector{6,T}=zero(SVector{6,T}),
@@ -302,6 +341,18 @@ end
 
 Finite-difference estimate of a periodic lattice's 6x6 one-turn Jacobian.
 Use [`transfer_map`](@ref) for an open line.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = one_turn_map(fodo(k), Beam(3e9))[1, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k
+```
 """
 function one_turn_map(lat::Lattice, beam::Beam{T}; kwargs...) where T
     _require_periodic(lat, "one_turn_map")
@@ -365,6 +416,18 @@ with `beta = 1` the dispersion is the derivative with respect to `δE` as well.
 `twiss`, `twissring` and `twissline` report it with respect to `δP` by default;
 to propagate that one, pass the `beta` of the reference particle (`beam.beta`),
 since `dδE/dδP = β`. For ultra-relativistic beams the two are the same.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+entrance = optics4DUC(5.0, 0.3, 4.0, -0.2)
+f(k) = twissPropagate(entrance, transfer_map(line(k), Beam(3e9))).optics_x.beta
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂βx/∂k1]
+```
 """
 function twissPropagate(tin::optics4DUC{T}, M::AbstractMatrix{T}; beta::Real=one(T)) where T
     size(M, 1) >= 4 && size(M, 2) >= 4 || throw(ArgumentError("M must be at least 4x4"))
@@ -403,6 +466,18 @@ MAD-X, elegant and AT); pass `wrt=:deltae` to supply TrackPad's stored sixth
 coordinate instead. `orb` is a coordinate vector and is always in the stored
 `δE`. The returned matrix is the Jacobian in tracking coordinates, so its sixth
 row and column refer to `δE` regardless of `wrt`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = fastfindm66(fodo(k), 1e-3)[1, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k
+```
 """
 function fastfindm66(lat_in, dp::Real=0.0;
                      E0::Real=3.0e9,
@@ -421,6 +496,18 @@ end
     findm66(lat, dp, order; E0=3e9, m0=M_ELECTRON, orb=zeros(6), h=3e-8)
 
 JuTrack-compatible map API. `order > 0` (TPSA path) is deferred and falls back to finite-difference.
+
+# Enzyme
+
+Forward and reverse mode, as for [`fastfindm66`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = findm66(fodo(k), 1e-3, 0)[1, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k
+```
 """
 function findm66(lat_in, dp::Real, order::Integer;
                  E0::Real=3.0e9,
@@ -442,6 +529,18 @@ positive-to-negative perturbation separation.
 
 Each map is taken about the trajectory that starts at `orb` (and `dp`) at the
 beginning of the lattice, so their product is the map of [`fastfindm66`](@ref).
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = fastfindm66_refpts(fodo(k), 0.0, [2, 4])[1, 2, 1]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k of the first segment
+```
 """
 function fastfindm66_refpts(lat_in, dp::Real, refpts::AbstractVector{<:Integer};
                             E0::Real=3.0e9,
@@ -472,6 +571,18 @@ end
     findm66_refpts(lat, dp, order, refpts; E0=3e9, m0=M_ELECTRON, orb=zeros(6), h=3e-8)
 
 JuTrack-compatible map-at-refpts API. `order > 0` TPSA path is deferred.
+
+# Enzyme
+
+Forward and reverse mode, as for [`fastfindm66_refpts`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = findm66_refpts(fodo(k), 0.0, 0, [2, 4])[1, 2, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂M12/∂k of the second segment
+```
 """
 function findm66_refpts(lat_in, dp::Real, order::Integer, refpts::AbstractVector{<:Integer};
                         E0::Real=3.0e9,
@@ -500,6 +611,18 @@ end
     gettune(lat, beam; reference=zeros, h=3e-8)
 
 Return `(Qx, Qy)` from the uncoupled blocks of the one-turn map.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = gettune(fodo(k), Beam(3e9))[1]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂Qx/∂k
+```
 """
 function gettune(lat::Lattice, beam::Beam{T};
                  reference::SVector{6,T}=zero(SVector{6,T}),
@@ -531,6 +654,16 @@ Written in rationalized form, so it avoids the cancellation of
 finite-difference-sized arguments (1e-8 and below). To first order
 `δE = β0 δP`; the relation is *not* linear away from the reference energy.
 See also [`deltae_from_deltap`](@ref).
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(d) = deltap_from_deltae(d[1], 0.9)
+gradient(set_runtime_activity(Reverse), f, [1e-3])[1]      # [∂δP/∂δE]
+```
 """
 @inline function deltap_from_deltae(δE::Real, β0::Real)
     t = δE * (2 / β0 + δE)                      # (1 + δP)^2 - 1
@@ -544,6 +677,16 @@ Exact inverse of [`deltap_from_deltae`](@ref): the stored sixth coordinate for a
 relative momentum offset `δP`, also in cancellation-free form. This is the
 conversion applied to every `dp`/`dpp` argument of the optics functions before
 tracking, so that the interface speaks `δP` while the state vector stores `δE`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(d) = deltae_from_deltap(d[1], 0.9)
+gradient(set_runtime_activity(Reverse), f, [1e-3])[1]      # [∂δE/∂δP]
+```
 """
 @inline function deltae_from_deltap(δP::Real, β0::Real)
     t = δP * (2 + δP)                           # (1 + δP)^2 - 1
@@ -680,6 +823,18 @@ iterate).
 
 See also [`periodic_twiss`](@ref), which returns the chromaticity together with
 the dispersion and momentum compaction, and [`gettune`](@ref).
+
+# Enzyme
+
+Forward and reverse mode, with both methods. The derivative includes the change of the closed orbit:
+
+```julia
+using Enzyme
+cell(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Sextupole(0.1, k[2]), SBend(1.0, 0.1),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(k) = getchrom(cell(k), Beam(3e9))[1]
+gradient(set_runtime_activity(Reverse), f, [1.4, 5.0])[1]      # [∂ξx/∂k1, ∂ξx/∂k2]
+```
 """
 function getchrom(lat::Lattice, beam::Beam{T};
                   dp::T=zero(T),
@@ -807,6 +962,19 @@ radiated energy; track a radiating lattice to equilibrium to find that one.
 
 Throws when the iteration does not reach `tol`; pass `strict=false` to warn and
 return the last iterate instead.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+ring(p) = Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0), Corrector(0.0, p[1], 0.0), SBend(1.0, 0.1),
+                                  RFCavity(0.0, 1e6, 5e8; energy=3e9, charge=-1.0),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(p) = find_closed_orbit_6d(ring(p), Beam(3e9))[1]
+gradient(set_runtime_activity(Reverse), f, [1e-4])[1]      # [∂x/∂kick]
+```
 """
 function find_closed_orbit_6d(lat::Lattice, beam::Beam{T};
                               x0::SVector{6,T}=zero(SVector{6,T}),
@@ -837,6 +1005,18 @@ only, so it carries no convention.
 
 Throws when the iteration does not reach `tol`; pass `strict=false` to warn and
 return the last iterate instead.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+ring(p) = Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0), Corrector(0.0, p[1], 0.0),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(p) = find_closed_orbit_4d(ring(p), Beam(3e9))[1]
+gradient(set_runtime_activity(Reverse), f, [1e-4])[1]      # [∂x/∂kick]
+```
 """
 function find_closed_orbit_4d(lat::Lattice, beam::Beam{T};
                               dp::T=zero(T),
@@ -978,6 +1158,27 @@ Other keywords:
 with the two use cases spelled out.
 
 See also [`getchrom`](@ref), [`transition_gamma`](@ref).
+
+# Enzyme
+
+Forward and reverse mode, with both methods, `entrance`, `second_order` and `detuning`. The derivative includes
+the change of the closed orbit. `slices`, `max_step`, `sample_integrator_steps` and
+`radiation_integrals` are an error inside a derivative, and so is reading a result that was not
+requested or that a line does not have.
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+function f(k)
+    tw = twiss(fodo(k), Beam(3e9))
+    return (tw.tunex - 0.2)^2 + (tw.tuney - 0.2)^2
+end
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # for matching the tunes
+```
+
+The first call compiles for about a minute, with `method=:fd` for half of that. The guide has more
+under "Derivatives with respect to lattice parameters".
 """
 function twiss(lat::Lattice, beam::Beam{T};
                entrance::Union{Nothing,optics4DUC,TwissResult}=nothing,
@@ -1097,7 +1298,7 @@ function twiss(lat::Lattice, beam::Beam{T};
         return TwissResult{T}(false, method, s, betax, alphax, betay, alphay, mux, muy,
                               (mux[end] - mux[1]) / T(2π), (muy[end] - muy[1]) / T(2π),
                               dx, dpx, dy, dpy, C0,
-                              nothing, nothing, nothing, nothing, T[], rad, T[])
+                              T[], T[], rad, T[])
     end
 
     qx, qy = _tune_from_map(M)
@@ -1127,7 +1328,7 @@ function twiss(lat::Lattice, beam::Beam{T};
                                           qx, qy, detuning_actions, detuning_turns, mth)) : T[]
 
     return TwissResult{T}(true, method, s, betax, alphax, betay, alphay, mux, muy, qx, qy,
-                          dx, dpx, dy, dpy, C0, alphac, slip, chromx, chromy,
+                          dx, dpx, dy, dpy, C0, T[alphac, slip, chromx, chromy],
                           chrom2, rad, det)
 end
 
@@ -1136,6 +1337,18 @@ end
 
 The periodic optics of a ring: [`twiss`](@ref) without an `entrance`. The
 lattice must be periodic.
+
+# Enzyme
+
+Forward and reverse mode, with the limits of [`twiss`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = periodic_twiss(fodo(k), Beam(3e9)).betax[1]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂βx/∂k
+```
 """
 function periodic_twiss(lat::Lattice, beam::Beam; kwargs...)
     _require_periodic(lat, "periodic_twiss")
@@ -1148,6 +1361,17 @@ end
 Optics propagated from `entrance` (an [`optics4DUC`](@ref) or a
 [`TwissResult`](@ref) to continue from) through `lat`: [`twiss`](@ref) with
 that `entrance`. Valid for an open line and for a single pass through a ring.
+
+# Enzyme
+
+Forward and reverse mode, also with respect to `entrance`, with the limits of [`twiss`](@ref):
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(p) = transport_twiss(line(p), Beam(3e9), optics4DUC(p[2], 0.3, 4.0, -0.2)).betax[end]
+gradient(set_runtime_activity(Reverse), f, [1.2, 5.0])[1]      # [∂βx/∂k1, ∂βx/∂βx(0)]
+```
 """
 transport_twiss(lat::Lattice, beam::Beam, entrance::Union{optics4DUC,TwissResult}; kwargs...) =
     twiss(lat, beam; entrance=entrance, kwargs...)
@@ -1156,6 +1380,18 @@ transport_twiss(lat::Lattice, beam::Beam, entrance::Union{optics4DUC,TwissResult
     twissline(lat, beam; kwargs...)
 
 Historic name of [`periodic_twiss`](@ref).
+
+# Enzyme
+
+Forward and reverse mode, as for [`twiss`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = twissline(fodo(k), Beam(3e9)).tunex
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂Qx/∂k
+```
 """
 function twissline(lat::Lattice, beam::Beam; kwargs...)
     _require_periodic(lat, "twissline(lat, beam)")
@@ -1374,6 +1610,18 @@ end
 
 JuTrack-style periodic optics interface (uncoupled 4D projection), with the
 periodic dispersion with respect to `δP`, or `δE` for `wrt=:deltae`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = periodicEdwardsTengTwiss(fodo(k), 0.0, 0).optics_x.beta
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂βx/∂k
+```
 """
 function periodicEdwardsTengTwiss(lat_in, dp::Real, order::Integer;
                                   E0::Real=3.0e9,
@@ -1397,6 +1645,18 @@ end
     twissring(seq_or_lat, dp, order; E0=3e9, m0=M_ELECTRON, h=1e-8)
 
 JuTrack-style ring Twiss API mapped to [`TwissResult`](@ref) (`dp` is δP unless `wrt=:deltae`).
+
+# Enzyme
+
+Forward and reverse mode, as for [`twiss`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = twissring(fodo(k), 0.0, 0).tunex
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂Qx/∂k
+```
 """
 function twissring(lat_in, dp::Real, order::Integer;
                    E0::Real=3.0e9,
@@ -1419,6 +1679,18 @@ end
     twissring(seq_or_lat, dp, order, refpts; E0=3e9, m0=M_ELECTRON, h=1e-8)
 
 JuTrack-style Twiss-at-reference-points interface.
+
+# Enzyme
+
+Forward and reverse mode, as for [`twiss`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = twissring(fodo(k), 0.0, 0, [2, 4])[1].optics_x.beta
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂βx/∂k after the second element
+```
 """
 function twissring(lat_in, dp::Real, order::Integer, refpts::AbstractVector{<:Integer};
                    E0::Real=3.0e9,
@@ -1446,6 +1718,17 @@ end
 JuTrack-style optics propagation through the first `endindex` elements. The
 dispersion of `tin` and of the result is with respect to `δP`, or `δE` for
 `wrt=:deltae`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(k) = twissline(optics4DUC(5.0, 0.3, 4.0, -0.2), line(k), 0.0, 0, 2).optics_x.beta
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂βx/∂k1]
+```
 """
 function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, endindex::Integer;
                    E0::Real=3.0e9,
@@ -1464,6 +1747,17 @@ end
 
 JuTrack-style optics propagation at specified reference points. The dispersion
 of `tin` and of the results is with respect to `δP`, or `δE` for `wrt=:deltae`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(k) = twissline(optics4DUC(5.0, 0.3, 4.0, -0.2), line(k), 0.0, 0, [1, 2])[2].optics_x.beta
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂βx/∂k1]
+```
 """
 function twissline(tin::optics4DUC, lat_in, dp::Real, order::Integer, refpts::AbstractVector{<:Integer};
                    E0::Real=3.0e9,

@@ -156,6 +156,17 @@ end
 
 Create a lazily-evaluated element where any provided field can depend on time.
 Each keyword can be a `Number`, `Function`, or `TimeDependentParam`.
+
+# Enzyme
+
+Forward mode only:
+
+```julia
+using Enzyme, StaticArrays
+ramp(k) = Lattice(AbstractElement[timed(Quadrupole(0.25, 1.2); k1=k[1] + 0.1 * sin(Time()))])
+f(k) = track(ramp(k), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9); time=0.3)[2]
+gradient(set_runtime_activity(Forward), f, [1.2])[1]      # [∂px/∂k1]
+```
 """
 function timed(elem::E; kwargs...) where {E<:AbstractElement}
     updates_raw = NamedTuple(kwargs)

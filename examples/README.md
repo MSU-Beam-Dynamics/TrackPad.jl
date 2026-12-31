@@ -7,7 +7,7 @@ derivations.
 
 ## Start here
 
-Run once from the repository root:
+The examples need Julia 1.12 or newer. Run once from the repository root:
 
 ```bash
 julia --project=examples -e 'using Pkg; Pkg.resolve(); Pkg.instantiate()'
