@@ -185,6 +185,31 @@ end
     )
 end
 
+# Enzyme rejects a function that captures arrays, so these are constants.
+const THREADED_BUNCH = [1e-3 * sin(1.7i * j + 0.3j) for i in 1:9, j in 1:6]
+const THREADED_WEIGHTS = [0.3 + sin(1.3i + j) for i in 1:9, j in 1:6]
+threaded_ring(p) = Lattice(AbstractElement[
+    Quadrupole(0.25, p[1]), Drift(1.0), Sextupole(0.1, p[3]),
+    Quadrupole(0.25, p[2]), Drift(1.0)]; periodic=true)
+threaded_sum(p, threaded) = sum(THREADED_WEIGHTS .* track!(
+    copy(THREADED_BUNCH), threaded_ring(p), Beam(3e9); nturns=4, threaded=threaded))
+
+@testset "Enzyme through threaded tracking" begin
+    # The turn number must not be a counter that is updated around the threaded loop: Julia
+    # keeps it in an untyped box, and Enzyme cannot compile that on Julia 1.13.
+    p = [1.2, -1.2, 20.0]
+    difference = map(1:3) do i
+        h = 1e-3 * abs(p[i])
+        value(s) = (q = copy(p); q[i] += s * h; threaded_sum(q, false))
+        (8 * (value(1) - value(-1)) - (value(2) - value(-2))) / 12h
+    end
+    for mode in (Enzyme.Forward, Enzyme.Reverse)
+        derivative = Enzyme.gradient(Enzyme.set_runtime_activity(mode),
+                                     q -> threaded_sum(q, true), p)[1]
+        @test collect(derivative) ≈ difference rtol=1e-8
+    end
+end
+
 @testset "The Jacobian of a lost particle is NaN" begin
     beam = Beam(3e9)
     # the first particle passes |x| = 1 in the first drift and returns to the axis
@@ -259,4 +284,77 @@ end
     h = 1e-4
     @test derivative(1.0, 0.0) ≈ (f(k1 + h, k2) - f(k1 - h, k2)) / 2h rtol=1e-7
     @test derivative(0.0, 1.0) ≈ (f(k1, k2 + h) - f(k1, k2 - h)) / 2h rtol=1e-7
+end
+
+# All operations of series that have a rule in ext/enzyme_series_rules.jl, on series and numbers.
+function series_operations(p)
+    x, y = CTPS(p[1], 1, 2, 4), CTPS(p[2], 2, 2, 4)
+    a = p[1] * x * y - y / p[2] + (p[2] - x)^3 + (y + p[1]) * p[2]
+    b = sqrt(2.0 + a * a) / (3.0 + x) - 2 / (1.5 + y * y) + inv(2.0 + x) + (-y)
+    c = sin(a) * cosh(b) + cos(b) * sinh(a) + exp(a / 5) + log(4.0 + b * b) + tan(a / 9)
+    d = asin(a / 9) - acos(b / 9) + atan(c / 9) + x^2 - y^1 * x^0 + (x - 1) + (1 + y) + (c + b)
+    total = 0.0
+    for (n, powers) in enumerate(([0, 0], [1, 0], [0, 1], [2, 1], [1, 3], [0, 4]))
+        total += n * element(d, powers)
+    end
+    return total
+end
+
+@testset "Reverse mode through the operations of series" begin
+    p = [0.3, 0.7]
+    mode = Enzyme.set_runtime_activity(Enzyme.Reverse)
+    h = 1e-3
+    value(i, s) = (q = copy(p); q[i] += s * h; series_operations(q))
+    difference(i) = (8 * (value(i, 1) - value(i, -1)) - (value(i, 2) - value(i, -2))) / 12h
+    dp = zero(p)
+    Enzyme.autodiff(mode, Enzyme.Const(series_operations), Enzyme.Active, Enzyme.Duplicated(copy(p), dp))
+    @test dp ≈ difference.(1:2) rtol=1e-8
+
+    # The rules read all coefficients of the weights. Memory that is not initialized can hold the
+    # right value by chance, so the test is on the mask.
+    rules = Base.get_extension(TrackPad, :TrackPadEnzymeExt)
+    a, b = CTPS(0.4, 1, 2, 4), CTPS(0.7, 2, 2, 4)
+    operations = Any[(f, a) for f in (-, inv, sqrt, exp, log, sin, cos, tan, asin, acos, atan, sinh, cosh)]
+    append!(operations, [(f, x, y) for f in (+, -, *, /) for (x, y) in ((a, b), (a, 2.0), (2.0, b), (a, a))])
+    append!(operations, Any[(*, a, 0.0), (*, 0.0, b), (/, 0.0, b), (^, a, 0), (^, a, 1), (^, a, 2), (^, a, 3)])
+    for (f, operands...) in operations
+        value, weights = rules._linearized(f, map(rules._dense, operands)...)
+        @test all(s -> s isa Real || s.degree_mask[] == 0b11111, (value, weights...))
+    end
+
+    # two derivatives in one pass, and a series that does not depend on the parameters
+    fixed = CTPS(0.4, 1, 2, 4)
+    outputs!(out, p, fixed) = (s = fixed * p[1] / (2.0 + CTPS(p[2], 2, 2, 4));
+                               out[1] = element(s, [1, 1]); out[2] = cst(s); nothing)
+    seeds = ([1.0, 0.0], [0.0, 1.0]); gradients = (zero(p), zero(p))
+    Enzyme.autodiff(mode, Enzyme.Const(outputs!), Enzyme.Const, Enzyme.BatchDuplicated(zeros(2), seeds),
+                    Enzyme.BatchDuplicated(copy(p), gradients), Enzyme.Const(fixed))
+    @test gradients[1] ≈ [-1 / 2.7^2, 2 * p[1] / 2.7^3]
+    @test gradients[2] ≈ [0.4 / 2.7, -0.4 * p[1] / 2.7^2]
+    @test fixed.c[1:3] == [0.4, 1.0, 0.0]
+end
+
+@testset "Reverse mode through the Taylor map of a tilted bend and a cavity" begin
+    # A rotated element has its rotation in the map, which Enzyme failed on when written out.
+    beam = Beam(3e9)
+    c, s = cos(0.1), sin(0.1)
+    tilt(s) = SMatrix{6,6}([c 0 s 0 0 0; 0 c 0 s 0 0; -s 0 c 0 0 0; 0 -s 0 c 0 0; 0 0 0 0 1 0; 0 0 0 0 0 1])
+    r1, r2 = tilt(s), tilt(-s)
+    function coefficients(p, beam, r1, r2)
+        line = Lattice(AbstractElement[
+            SBend(1.0, p[1], 0.05, p[2]; num_int_steps=1, r1=r1, r2=r2, t1=SVector(p[3], 0.0, 0.0, 0.0, 0.0, 0.0)),
+            RFCavity(0.4, 1e6 * p[4], 5e8; energy=3e9, charge=-1.0)])
+        m = tpsa_map(line, beam; order=2)
+        return element(m[1], [0, 1, 0, 0, 0, 1]) + element(m[4], [1, 0, 1, 0, 0, 0]) + 1e3 * element(m[6], [0, 0, 0, 0, 2, 0])
+    end
+    p = [0.1, 0.05, 1e-3, 1.2]
+    dp = zero(p)
+    Enzyme.autodiff(Enzyme.set_runtime_activity(Enzyme.Reverse), Enzyme.Const(coefficients), Enzyme.Active,
+                    Enzyme.Duplicated(copy(p), dp), Enzyme.Const(beam), Enzyme.Const(r1), Enzyme.Const(r2))
+    h = 1e-3
+    value(i, s) = (q = copy(p); q[i] += s * h; coefficients(q, beam, r1, r2))
+    for i in 1:4
+        @test dp[i] ≈ (8 * (value(i, 1) - value(i, -1)) - (value(i, 2) - value(i, -2))) / 12h rtol=1e-7
+        @test abs(dp[i]) > 1e-4
+    end
 end

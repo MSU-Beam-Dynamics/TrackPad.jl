@@ -21,6 +21,8 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 - **Spin on the GPU.** `track_spin!(coords, spins, gl)` and `invariant_spin_field(gl, coords,
   on_orbit)` for a `GPULattice`, which has two new last fields, `betagamma` and `anomaly`.
 - Guide: derivatives of the optics with respect to lattice parameters with Enzyme.
+- The docstring of every tracking and analysis function says whether Enzyme can differentiate it,
+  with a short example, and the guide has a table. A test runs the examples as printed.
 - `benchmark/run.sh`: tracking benchmark on the CPU, Metal and CUDA GPUs, with a LaTeX table.
 - **RF edge focusing in `RFCavity` and `AccelCavity`** (`RFCavity` also in `GPULattice`),
   with `fringe_entrance=1` and `fringe_exit=1`. The kicks at the two ends of the
@@ -36,11 +38,29 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   2.4 m at 350 keV; for GeV electrons nothing changes. Hadron rings with strong RF at
   low energy see a small tune shift.
 
+### Changed
+
+- Enzyme 0.13.243 or newer is required for derivatives. Julia 1.12 or newer, as before.
+- The README and the manual install PolySeries and TrackPad in one step. The first command they
+  gave before, for TrackPad alone, failed on Julia 1.12.
+
 ### Fixed
 
 - **`detuning=true` was wrong with the default `method=:tpsa` when the closed orbit is not zero**,
   with orbit errors or off momentum: the Taylor map was iterated about the wrong point. A kick of
   10 µrad could change ∂Q/∂J from 0.01 to -1700. `method=:fd` was right.
+- **Enzyme in reverse mode failed on every Taylor map** (`Illegal calling convention fixup`, and
+  `EnzymeNoTypeError` on Julia 1.13), so the gradient of `twiss` and `getchrom` needed
+  `method=:fd`. It works with the default method now. The Enzyme extension has reverse rules for
+  the operations of series, and the rotation of a misaligned element is a loop for series.
+  Tracking is bit-for-bit unchanged.
+- **Enzyme in reverse mode could crash Julia** after reading `alphac`, `slip`, `chromx` or `chromy`
+  of a `TwissResult`, for example in `transition_gamma`: an optional number stored in the result made
+  Enzyme corrupt the memory. They are stored in a vector now and read as before, but inside a
+  derivative reading one of an open line is an error, not `nothing`.
+- **Enzyme could not differentiate `track!` with `threaded=true` and `cpu_batch_linepass!` on
+  Julia 1.13** (`IllegalTypeAnalysisException`). The turn counter of the threaded loop had no
+  concrete type. Tracking is bit-for-bit unchanged.
 - **Enzyme could not differentiate the periodic `twiss` and `getchrom`.** Both work now, with
   `second_order` and `detuning`. The derivative includes the change of the closed orbit, and the
   tune of the amplitude detuning ends with two Newton steps, because the derivative of a search is

@@ -17,27 +17,30 @@ implementation of the physics to keep in sync.
 
 ## Installation
 
-TrackPad is not yet in the General registry. Install from GitHub (Julia ≥ 1.12):
+| you need | version | for |
+|---|---|---|
+| Julia | 1.12 or newer | everything; tested on 1.12 and 1.13 |
+| Enzyme | 0.13.243 or newer (0.13 series) | derivatives only; not installed by default |
+
+TrackPad and [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl), which it needs
+for its optics, are not in the General registry yet. Install both from GitHub in one step:
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/MSU-Beam-Dynamics/TrackPad.jl")
+Pkg.add([PackageSpec(url = "https://github.com/MSU-Beam-Dynamics/PolySeries.jl"),
+         PackageSpec(url = "https://github.com/MSU-Beam-Dynamics/TrackPad.jl")])
+Pkg.add("StaticArrays")        # the examples write coordinates as an `SVector`
 ```
 
-TrackPad depends on [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl)
-(the TPSA backend of the default optics method), also unregistered for now —
-add it first:
-
-```julia
-Pkg.add(url = "https://github.com/MSU-Beam-Dynamics/PolySeries.jl")
-```
+For derivatives, also run `Pkg.add("Enzyme")`. Julia picks a version that works with TrackPad and
+upgrades an older one, unless you have pinned it.
 
 Optional capabilities switch on by loading a companion package next to
 TrackPad — no configuration needed:
 
 | capability | load | install |
 |---|---|---|
-| batched derivatives | `using Enzyme` | `Pkg.add("Enzyme")` |
+| derivatives | `using Enzyme` | `Pkg.add("Enzyme")` |
 | NVIDIA GPU (`Float32`/`Float64`) | `using CUDA` | `Pkg.add("CUDA")` |
 | Apple GPU (`Float32`) | `using Metal` | `Pkg.add("Metal")` |
 | lattice plots | `using CairoMakie` | `Pkg.add("CairoMakie")` |
@@ -76,6 +79,23 @@ coords = matched_gaussian(10_000, optics4DUC(tw.betax[1], tw.alphax[1],
 track!(coords, ring, beam; nturns=500, threaded=true)
 ```
 
+Derivatives with respect to lattice parameters, with Enzyme: write a function that builds the
+lattice from the parameters and returns one number.
+
+```julia
+using TrackPad, Enzyme
+
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+tune(k) = gettune(fodo(k), Beam(3.0e9))[1]
+
+gradient(set_runtime_activity(Reverse), tune, [1.2, -1.2])[1]      # [∂Qx/∂k1, ∂Qx/∂k2]
+```
+
+The first call compiles for up to a minute. The
+[guide](https://MSU-Beam-Dynamics.github.io/TrackPad.jl/dev/guide/) lists what Enzyme can
+differentiate, and the docstring of each function has an example.
+
 Coordinates are `(x, px, y, py, z, δE)` with `z = s/β₀ − ct` (positive for an
 early particle) and `δE = (E−E₀)/(P₀c)`. The *interface* — every `dp`
 argument, chromaticity, dispersion — speaks the relative momentum
@@ -91,7 +111,7 @@ before comparing with another code.
 | **Elements** | drifts, quadrupoles, sextupoles, octupoles, thin multipoles, sector/rectangular/exact bends with AT-style or hard-edge fringes, RF/crab/accelerating cavities, solenoids, wigglers, correctors, patches, beam–beam (Bassetti–Erskine, synchro-beam slices), longitudinal wakes; turn-by-turn or real-time parameters via `timed` |
 | **Optics** | `gettune`, `getchrom`, `twiss` (rings and lines: Twiss, dispersion, αc, ξ; optional ξ₂, I1–I5, ∂Q/∂J; from TPSA maps by default or from tracking; `periodic_twiss`/`transport_twiss`), `one_turn_map`, `find_closed_orbit_4d/6d`, plus JuTrack-style `findm66`, `twissring` |
 | **Beams** | `Beam`; `matched_gaussian` / `gaussian_distribution` with exact finite-sample moments; `beam_covariance`, `projected_emittances`, `eigenemittances` |
-| **Maps & derivatives** | `tpsa_map`; `batch_jacobian!`, `batch_hessian_vector_product!`, `batch_hessian!` (Enzyme) |
+| **Maps & derivatives** | `tpsa_map`; Enzyme derivatives of tracking and optics with respect to lattice parameters, forward and reverse; `batch_jacobian!`, `batch_hessian_vector_product!`, `batch_hessian!` (Enzyme) |
 | **I/O** | `read_pals`, `write_pals`, `read_madx` |
 
 ## Documentation

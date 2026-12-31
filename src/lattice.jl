@@ -153,6 +153,16 @@ particles of charge `strong_charge` (units of `e`). Positive for like charges.
 In terms of [`classical_radius`](@ref), which contains `q_w²`, this is
 `N classical_radius(weak) q_s / (q_w γ_w)`. For ions `num_particle` counts nuclei, and the
 mass and energy of `weak` are those of the whole nucleus.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(N) = beambeam_amplitude(Beam(3e9), N[1], 1.0)
+gradient(set_runtime_activity(Reverse), f, [1e10])[1]      # per particle
+```
 """
 function beambeam_amplitude(weak::Beam, num_particle::Real, strong_charge::Real)
     return _beambeam_amplitude(weak.mass, weak.charge, weak.gamma, num_particle, strong_charge)
@@ -427,6 +437,18 @@ refines its integration.
 
 Entrance offsets, rotations, pole-face maps, and fringes are retained only on
 the first piece; their exit counterparts are retained only on the last piece.
+
+# Enzyme
+
+Forward mode only, and only on Julia 1.13, not on 1.12. The keywords `slices`, `max_step` and
+`sample_integrator_steps` of [`twiss`](@ref) are an error inside a derivative.
+
+```julia
+using Enzyme, StaticArrays
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(k) = linepass(refine_lattice(line(k); slices=3), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9))[1]
+gradient(set_runtime_activity(Forward), f, [1.2])[1]      # [∂x/∂k1]
+```
 """
 function refine_lattice(lat::Lattice;
                         sample_integrator_steps::Bool=true,
@@ -463,6 +485,16 @@ end
 
 Return the total length of the lattice.
 For time-varying elements, length is evaluated at `time`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(L) = total_length(Lattice(AbstractElement[Quadrupole(L[1], 1.2), Drift(L[2])]))
+gradient(set_runtime_activity(Reverse), f, [0.25, 1.0])[1]      # [1, 1]
+```
 """
 function total_length(lat::Lattice; time::Real=0.0, turn::Integer=0)
     ctx = TimeContext(Float64(time); turn=turn)
@@ -478,6 +510,17 @@ end
 
 Resolve all time-varying elements at `(time, turn)` and return a static lattice.
 Use this before GPU adaptation so kernels only see concrete element structs.
+
+# Enzyme
+
+Forward mode only:
+
+```julia
+using Enzyme, StaticArrays
+ramp(k) = Lattice(AbstractElement[timed(Quadrupole(0.25, 1.2); k1=k[1] + 0.1 * sin(Time()))])
+f(k) = linepass(materialize_lattice(ramp(k); time=0.3), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9))[2]
+gradient(set_runtime_activity(Forward), f, [1.2])[1]      # [∂px/∂k1]
+```
 """
 function materialize_lattice(lat::Lattice; time::Real=0.0, turn::Integer=0)
     ctx = TimeContext(Float64(time); turn=turn)
@@ -540,6 +583,17 @@ Track a single particle through the lattice (immutable version).
 - Final 6D coordinates after tracking, or `NaN` coordinates when the particle
   is lost on an element aperture (set `check_apertures=false` to track through
   apertures as if they were absent).
+
+# Enzyme
+
+Forward and reverse mode, as for [`track`](@ref):
+
+```julia
+using Enzyme, StaticArrays
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+f(k) = linepass(line(k), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9))[1]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂x/∂k1]
+```
 """
 function linepass(lat::Lattice, r::SVector{6,S}, beam::Beam{T};
                   time::Real=zero(T), turn::Integer=0,
@@ -603,6 +657,22 @@ excitation realization. Samples are also keyed by turn, element, particle, and
 integration slice, so serial and threaded matrix tracking agree exactly.
 
 `linepass(lat, r, beam)` is the single-pass JuTrack-compatible spelling.
+
+# Enzyme
+
+Forward and reverse mode, with respect to the coordinates, the beam and everything the lattice is built from:
+
+```julia
+using Enzyme, StaticArrays
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = track(fodo(k), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9); nturns=10)[1]
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, ∂x/∂k2]
+```
+
+The derivative of a lost particle is zero, although its coordinates are `NaN`: check the
+coordinates too. With `rad=2` the random numbers of `radiation_seed` are held fixed. Elements
+made with [`timed`](@ref) work in forward mode only.
 """
 function track(lat::Lattice, r::SVector{6,S}, beam::Beam{T}=Beam(1.0e9);
                nturns::Integer=1, time::Real=zero(T), dt_turn::Real=zero(T),
@@ -656,6 +726,21 @@ Track multiple particles through a lattice (in-place, mutating version).
 
 # Note
 This function provides JuTrack-compatible interface for multi-particle tracking.
+
+# Enzyme
+
+Forward and reverse mode, as for [`track!`](@ref). Copy the bunch inside the function, because it is overwritten:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+function f(k)
+    coords = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+    linepass!(coords, line(k), Beam(3e9), zeros(Int, 2))
+    return sum(abs2, coords[:, 1])
+end
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂(Σx²)/∂k1]
+```
 """
 function linepass!(coords::Matrix{T}, lat::Lattice, beam::Beam,
                    lost_flags::AbstractVector; time::Real=zero(T), turn::Integer=0,
@@ -834,6 +919,23 @@ thread's chunk first, so they agree to rounding.
 form of the same call. `linepass!` is the single-pass JuTrack-compatible
 spelling, which reports losses through its `lost_flags` argument and leaves the
 coordinates as they were.
+
+# Enzyme
+
+Forward and reverse mode, also with `threaded=true` and through longitudinal wakes. Copy the bunch
+inside the function, because it is overwritten:
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+bunch = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+f(k) = sum(abs2, track!(copy(bunch), fodo(k), Beam(3e9); nturns=10)[:, 1])
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂(Σx²)/∂k
+```
+
+The derivative of a lost particle is zero, see [`track`](@ref). For many particles on several
+threads or a GPU use [`batch_jacobian!`](@ref).
 """
 function track!(coords::Matrix{T}, lat::Lattice, beam::Beam=Beam(1.0e9);
                 nturns::Integer=1,
@@ -923,6 +1025,16 @@ by `Qmacro` gives volts, multiplication by `qhat` gives the test particle's
 energy change in eV. For a bunch made of the reference species,
 `bunch_charge` and `beam.charge` have the same sign, giving a positive scale
 and a decelerating kick through `delta -= scale * V(z)`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(q) = physical_wake_scale(Beam(3e9), q[1], 1000)
+gradient(set_runtime_activity(Reverse), f, [1e-9])[1]      # per coulomb
+```
 """
 function physical_wake_scale(beam::Beam{T}, bunch_charge::Real,
                              nmacro::Integer) where T
@@ -945,6 +1057,16 @@ end
 
 Return the s-position (longitudinal position) of each element in the lattice.
 For time-varying elements, positions are evaluated at `time`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+f(L) = spos(Lattice(AbstractElement[Quadrupole(L[1], 1.2), Drift(L[2])]))[2]
+gradient(set_runtime_activity(Reverse), f, [0.25, 1.0])[1]      # [1, 0]
+```
 """
 function spos(lat::Lattice; time::Real=0.0, turn::Integer=0)
     ctx = TimeContext(Float64(time); turn=turn)

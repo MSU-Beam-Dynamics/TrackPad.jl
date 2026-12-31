@@ -36,6 +36,7 @@ the normative [Physics and Data Conventions](@ref conventions).
 | Compute the equilibrium radiative polarization and its build-up time | `radiative_polarization` | `SpinPolarization` |
 | Read PALS or MAD-X | `read_pals`, `read_madx` | `(Lattice, Beam)` |
 | Compute derivatives for many particles | Enzyme batch APIs | preallocated arrays |
+| Differentiate tracking or optics with respect to lattice parameters | `gradient(set_runtime_activity(Reverse), f, p)`; see "Enzyme" in each docstring | gradient of a scalar `f(p)` |
 | Compute a TPSA map | `tpsa_map` | six TPSA outputs |
 
 ## Minimal Correct Model

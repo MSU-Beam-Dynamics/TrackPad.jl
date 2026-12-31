@@ -58,6 +58,49 @@ end
     end
 end
 
+# One reverse pass gives the derivatives of a weighted sum of all results with respect to all
+# parameters; forward mode gives those of all results with respect to one.
+function eo_gradient(f!::F, p, weights) where F
+    out = zero(weights); dp = zero(p)
+    Enzyme.autodiff(Enzyme.set_runtime_activity(Enzyme.Reverse), Enzyme.Const(f!), Enzyme.Const,
+                    Enzyme.Duplicated(out, copy(weights)), Enzyme.Duplicated(copy(p), dp))
+    return dp
+end
+
+@testset "Enzyme in reverse mode through the periodic twiss" begin
+    p = [1.2, 0.0]
+    forward = hcat(eo_derivative(eo_tpsa!, p, 1, 11), eo_derivative(eo_tpsa!, p, 2, 11))
+    weights = [0.1, -0.7, 0.4, 1.0, -2.0, 0.3, 0.2, -0.5, 0.0, 1e-4, -1e-4]
+    @test all(isapprox.(eo_gradient(eo_tpsa!, p, weights), forward' * weights; rtol=1e-10))
+    # `chrom2x` is a difference divided by dpp2^2 = 1e-8, which amplifies the roundoff
+    weights = [0.0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0]
+    @test all(isapprox.(eo_gradient(eo_tpsa!, p, weights), forward[9, :]; rtol=1e-4))
+end
+
+# Optional numbers stored in `TwissResult` made reverse mode corrupt the memory when the function
+# returns one. Julia then crashed, but not always, so the first test is on the fields.
+eo_straight(p) = Lattice(AbstractElement[Quadrupole(0.25, p[1]; num_int_steps=2), Drift(1.0),
+                                         Quadrupole(0.25, -1.2; num_int_steps=2), Drift(1.0)]; periodic=true)
+eo_root(tw) = (ξ = tw.chromx; ξ > 0 ? sqrt(ξ) : -sqrt(-ξ))
+eo_ring_only(p) = eo_root(twiss(eo_straight(p), EO_BEAM; method=:fd))
+
+function eo_repeated(f::F, p, n) where F
+    derivatives = Float64[]
+    for _ in 1:n
+        push!(derivatives, Enzyme.gradient(Enzyme.set_runtime_activity(Enzyme.Reverse), f, p)[1][1])
+        GC.gc()
+    end
+    return derivatives
+end
+
+@testset "Reverse mode through the results that only a ring has" begin
+    @test all(isconcretetype, fieldtypes(TwissResult{Float64}))
+    difference = (eo_ring_only([1.2 + 1e-3]) - eo_ring_only([1.2 - 1e-3])) / 2e-3
+    @test all(isapprox.(eo_repeated(eo_ring_only, [1.2], 10), difference; rtol=1e-3))
+    line = twiss(Lattice(AbstractElement[Quadrupole(0.25, 1.2)]), EO_BEAM; entrance=optics4DUC(5.0, 0.0, 5.0, 0.0))
+    @test all(name -> getproperty(line, name) === nothing, (:alphac, :slip, :chromx, :chromy))
+end
+
 @testset "Enzyme through twiss with method=:fd" begin
     p = [1.2, 0.0]
     for (i, h) in ((1, 1e-3), (2, 1e-6))

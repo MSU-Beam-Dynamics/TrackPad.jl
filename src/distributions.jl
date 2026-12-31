@@ -107,6 +107,18 @@ end
 Return the centered covariance matrix of a macroparticle ensemble. Rows are
 particles and columns are coordinates. The default population normalization is
 `1/N`; set `corrected=true` for the sample normalization `1/(N-1)`.
+
+# Enzyme
+
+Forward and reverse mode, for example of the beam size after a line:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0)])
+bunch = gaussian_distribution(1000, [1e-6 0.0 0.0 0.0; 0.0 1e-8 0.0 0.0; 0.0 0.0 1e-6 0.0; 0.0 0.0 0.0 1e-8])
+f(k) = 1e6 * beam_covariance(track(line(k), hcat(bunch, zeros(1000, 2)), Beam(3e9)))[1, 1]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂σx²/∂k1] in mm²
+```
 """
 function beam_covariance(coordinates::AbstractMatrix{S};
                          corrected::Bool=false) where {S<:Real}
@@ -132,6 +144,11 @@ finite-sample covariance equals `sigma` to roundoff. `sigma` may be positive
 semidefinite, but the input sample covariance must be positive definite, which
 requires more particles than coordinates. Population (`1/N`) moments are used
 unless `corrected=true` is requested.
+
+# Enzyme
+
+Not supported: Enzyme cannot differentiate the eigenvalue decomposition (LAPACK) in it. Match the bunch outside
+of the derivative, as in the example of [`beam_covariance`](@ref).
 """
 function match_moments!(coordinates::AbstractMatrix{T}, sigma::AbstractMatrix;
                         centroid=nothing, corrected::Bool=false,
@@ -175,6 +192,11 @@ Generate a Gaussian `N x 4` or `N x 6` coordinate matrix with target covariance
 covariance are corrected to the requested values. This constrained ensemble is
 not a set of statistically independent samples, although it approaches one as
 `nparticles` grows.
+
+# Enzyme
+
+Not supported: Enzyme cannot differentiate the eigenvalue decomposition (LAPACK) in it. Make the bunch outside
+of the derivative, as in the example of [`beam_covariance`](@ref).
 """
 function gaussian_distribution(rng::Random.AbstractRNG, nparticles::Integer,
                                sigma::AbstractMatrix;
@@ -237,6 +259,19 @@ crab dispersion is zero. The covariance lives in the stored coordinates, so it
 needs the `δE` response: use the `dx`, `dpx`, `dy`, `dpy` of
 `periodic_twiss(lat, beam; wrt=:deltae)`, or divide a `δP` dispersion (MAD-X,
 or `periodic_twiss`'s default) by the reference `β0`.
+
+# Enzyme
+
+Not supported. Use the closed formula, for example `σx² = εx βx + (Dx σδ)²` with the results of
+[`twiss`](@ref):
+
+```julia
+using Enzyme
+fodo(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(1.0),
+                                  Quadrupole(0.25, k[2]), Drift(1.0)]; periodic=true)
+f(k) = 1e3 * sqrt(1e-9 * twiss(fodo(k), Beam(3e9)).betax[1])
+gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # ∂σx/∂k in mm
+```
 """
 function matched_covariance(optics::optics4DUC;
                             emitx, emity, emitz=nothing,
@@ -291,6 +326,10 @@ Generate an `N x 6` Gaussian ensemble matched to transverse optics, emittances,
 longitudinal covariance, and optional ordinary/crab dispersion. Covariance
 keywords are forwarded to [`matched_covariance`](@ref); `centroid`,
 `exact_moments`, and `corrected` control [`gaussian_distribution`](@ref).
+
+# Enzyme
+
+Not supported, like [`gaussian_distribution`](@ref). Make the bunch outside of the derivative.
 """
 function matched_gaussian(rng::Random.AbstractRNG, nparticles::Integer,
                           optics::optics4DUC;
@@ -326,6 +365,22 @@ matched_gaussian(nparticles::Integer; kwargs...) =
 Return `sqrt(det(sigma_plane))` for each canonical `2 x 2` diagonal block of a
 `4 x 4` or `6 x 6` covariance matrix. These projected emittances generally
 differ from normal-mode emittances when coupling or dispersion is present.
+
+# Enzyme
+
+Not supported: Enzyme cannot differentiate the eigenvalue decomposition (LAPACK) in it. Take the determinant from
+[`beam_covariance`](@ref) instead:
+
+```julia
+using Enzyme
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Sextupole(0.2, k[2]), Drift(1.0)])
+bunch = gaussian_distribution(1000, [1e-6 0.0 0.0 0.0; 0.0 1e-8 0.0 0.0; 0.0 0.0 1e-6 0.0; 0.0 0.0 0.0 1e-8])
+function f(k)
+    s = beam_covariance(track(line(k), hcat(bunch, zeros(1000, 2)), Beam(3e9)))
+    return 1e6 * sqrt(s[1, 1] * s[2, 2] - s[1, 2]^2)
+end
+gradient(set_runtime_activity(Reverse), f, [1.2, 80.0])[1]      # ∂εx/∂k in mm mrad
+```
 """
 function projected_emittances(sigma::AbstractMatrix; atol=nothing, rtol=nothing)
     dimension = _distribution_dimension(sigma)
@@ -354,6 +409,10 @@ covariance matrix. They are the paired singular values of
 `sqrt(sigma) * J * sqrt(sigma)`, where `J` is TrackPad's canonical symplectic
 form. Unlike [`projected_emittances`](@ref), these values are invariant under
 linear symplectic coordinate transformations.
+
+# Enzyme
+
+Not supported: Enzyme cannot differentiate the eigenvalue decomposition (LAPACK) in it.
 """
 function eigenemittances(sigma::AbstractMatrix; atol=nothing, rtol=nothing)
     dimension = _distribution_dimension(sigma)
