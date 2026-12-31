@@ -282,13 +282,10 @@ end
 _radiates(elem::AbstractElement) = _radiation_mode(elem) != 0
 _radiates(elem::TimeVaryingElement) = _radiates(elem.base) || haskey(elem.updates, :rad)
 
-_without_radiation(elem::AbstractElement) = _radiates(elem) ? _with_rad_zero(elem) : elem
-
-function _with_rad_zero(elem::E) where {E<:AbstractElement}
-    vals = ntuple(i -> fieldname(E, i) === :rad ? zero(fieldtype(E, i)) : getfield(elem, i),
-                  fieldcount(E))
-    return E(vals...)
-end
+# Which of the two it is depends on the type alone: Enzyme cannot differentiate a choice between
+# an element and its copy.
+_without_radiation(elem::E) where {E<:AbstractElement} =
+    hasfield(E, :rad) ? _replace_element_fields(elem, (rad=0,)) : elem
 
 function _without_radiation(elem::TimeVaryingElement)
     haskey(elem.updates, :rad) && throw(ArgumentError(
@@ -301,7 +298,11 @@ end
 # type and the optics code calling this stays type-stable.
 function _without_radiation(lat::Lattice{E}) where {E}
     any(_radiates, lat.elements) || return lat
-    return Lattice{E}(E[_without_radiation(e) for e in lat.elements], lat.name, lat.periodic)
+    elements = Vector{E}(undef, length(lat.elements))        # see `_elements_at`
+    for i in eachindex(lat.elements)
+        elements[i] = _without_radiation(lat.elements[i])
+    end
+    return Lattice{E}(elements, lat.name, lat.periodic)
 end
 
 """

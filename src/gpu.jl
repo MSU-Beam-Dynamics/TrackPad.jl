@@ -1199,6 +1199,24 @@ Track an `N x 6` matrix of coordinates and an `N x 3` matrix of spins through a 
 The orbit is that of [`track!`](@ref)`(coords, gl)` up to rounding, and the spin follows the same
 model as on the CPU for every element that the packed lattice supports, beam-beam lenses included.
 Radiation, and with it spin flips, is not available on the GPU.
+
+# Enzyme
+
+Forward and reverse mode on CPU arrays, not on a GPU:
+
+```julia
+using Enzyme
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+bunch = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+spins = [0.0 0.0 1.0; 0.0 1.0 0.0]
+packed(k) = GPULattice(ring(k), Beam(3e9); dtype=Float64)
+f(k) = sum(track_spin!(copy(bunch), copy(spins), packed(k); nturns=10)[2][:, 2])
+gradient(set_runtime_activity(Forward), f, [1.2, 1e-4])[1]      # ∂(ΣS_y)/∂k
+```
+
+Reverse mode compiles for minutes.
 """
 function track_spin!(coords::AbstractMatrix{T}, spins::AbstractMatrix{T}, gl::GPULattice{T};
                      nturns::Integer=1) where T
@@ -1274,6 +1292,27 @@ on_orbit = closed_orbit_spin(ring, beam)
 gl = gpu_adapt(ring, beam, CUDABackend(); dtype = Float64)
 f = invariant_spin_field(gl, CuArray(coords), on_orbit; nturns = 4096)
 ```
+
+# Enzyme
+
+Forward and reverse mode on CPU arrays, not on a GPU:
+
+```julia
+using Enzyme
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+bunch = [1e-4 0.0 1e-4 0.0 0.0 0.0]
+function f(k)
+    lat, beam = ring(k), Beam(3e9)
+    packed = GPULattice(lat, beam; dtype=Float64)
+    return invariant_spin_field(packed, bunch, closed_orbit_spin(lat, beam); nturns=1024).n[1, 3]
+end
+gradient(set_runtime_activity(Forward), f, [1.2, 1e-4])[1]      # [∂nₛ/∂k1, ∂nₛ/∂kick]
+```
+
+Reverse mode compiles for about five minutes; the method for a [`Lattice`](@ref) is faster to
+compile.
 """
 function invariant_spin_field(gl::GPULattice{T}, coords::AbstractMatrix{T}, on_orbit::SpinResult;
                               nturns::Integer=2048) where T

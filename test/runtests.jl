@@ -24,6 +24,7 @@ end
         include_isolated(:VerifyTimeDependence, "verify_time_dependence.jl")
         include_isolated(:VerifyEnzymeCompatibility, "verify_enzyme_compat.jl")
         include_isolated(:VerifyEnzymeOptics, "verify_enzyme_optics.jl")
+        include_isolated(:VerifyEnzymeSpin, "verify_enzyme_spin.jl")
         include_isolated(:VerifyEnzymeDocs, "verify_enzyme_docs.jl")
         include_isolated(:VerifyElements, "verify_elements.jl")
         include_isolated(:VerifyTracking, "verify_tracking.jl")

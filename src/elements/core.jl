@@ -75,3 +75,10 @@ end
 
 _default_vec(val, ::Type{T}, ::Val{N}) where {T, N} = isnothing(val) ? zero(SVector{N, T}) : val
 _default_mat(val, ::Type{T}, ::Val{N}) where {T, N} = isnothing(val) ? zero(SMatrix{N, N, T, N * N}) : val
+
+# Entry by entry and not inlined: Enzyme in reverse mode cannot differentiate a constructor that
+# copies a whole matrix.
+@noinline function _default_mat(val::Matrix, ::Type{T}, ::Val{N}) where {T, N}
+    size(val) == (N, N) || throw(DimensionMismatch("expected a $N x $N matrix, got $(size(val))"))
+    return SMatrix{N, N, T, N * N}(ntuple(i -> T(val[i]), Val(N * N)))
+end

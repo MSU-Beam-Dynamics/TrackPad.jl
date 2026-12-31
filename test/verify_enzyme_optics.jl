@@ -109,6 +109,22 @@ end
     end
 end
 
+@testset "Enzyme through the optics of a ring that radiates" begin
+    # The optics drop the radiation, which rebuilds the magnets.
+    ring(p) = Lattice(AbstractElement[
+        Quadrupole(0.25, p[1]; rad=1), Drift(1.0), SBend(1.0, 0.1; rad=2), Drift(1.0),
+        Quadrupole(0.25, p[2]; rad=1), Drift(1.0)]; periodic=true)
+    f(p) = gettune(ring(p), Beam(3e9))[1]
+    p = [1.2, -1.2]
+    difference = map(1:2) do i
+        value(s) = (q = copy(p); q[i] += s * 1e-3; f(q))
+        (8 * (value(1) - value(-1)) - (value(2) - value(-2))) / 12e-3
+    end
+    for mode in (Forward, Reverse)
+        @test collect(gradient(set_runtime_activity(mode), f, p)[1]) ≈ difference rtol=1e-6
+    end
+end
+
 @testset "What twiss cannot do inside a derivative is an error" begin
     @test !TrackPad._within_autodiff()
     refused!(out, p) = (out[1] = twiss(eo_ring(p), EO_BEAM; radiation_integrals=true, method=:fd).tunex; nothing)

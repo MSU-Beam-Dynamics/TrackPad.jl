@@ -210,6 +210,54 @@ threaded_sum(p, threaded) = sum(THREADED_WEIGHTS .* track!(
     end
 end
 
+const REBUILT_POINT = SVector(1e-3, 2e-4, 5e-4, -1e-4, 1e-3, 2e-4)
+function roll_matrix(angle)
+    R = zeros(6, 6)
+    R[1, 1] = R[2, 2] = R[3, 3] = R[4, 4] = cos(angle)
+    R[1, 3] = R[2, 4] = sin(angle)
+    R[3, 1] = R[4, 2] = -sin(angle)
+    R[5, 5] = R[6, 6] = 1
+    return SMatrix{6,6}(R)
+end
+const REBUILT_ROLL = roll_matrix(0.1)
+const REBUILT_ROLLS = (Matrix(REBUILT_ROLL), Matrix(REBUILT_ROLL'))
+
+@testset "Enzyme through elements that are rebuilt" begin
+    # Time-dependent elements, for example, are replaced by those of the moment. In reverse mode
+    # this was an error, or for "threaded, one magnet" a gradient of zero without an error.
+    ramp(p) = Lattice(AbstractElement[
+        timed(Quadrupole(0.25, 1.2); k1=p[1] * (1 + 0.1 * sin(Time()))), Drift(1.0),
+        timed(SBend(1.0, 0.1); e1=p[2] * Time()), Drift(1.0)]; periodic=true)
+    one_magnet(p) = Lattice(AbstractElement[
+        timed(Quadrupole(0.25, 1.2); k1=p[1] + p[2] * sin(Time())), Drift(1.0)])
+    misaligned(p) = Lattice(AbstractElement[
+        Quadrupole(0.25, p[1]; r1=REBUILT_ROLL, r2=REBUILT_ROLL', t1=SVector(1e-4, 0.0, p[2] * 1e-3, 0.0, 0.0, 0.0)),
+        Drift(1.0)])
+    rolled(p) = Lattice(AbstractElement[
+        Quadrupole(0.25, p[1]; r1=REBUILT_ROLLS[1], r2=REBUILT_ROLLS[2]), SBend(1.0, p[2]), Drift(1.0)])
+    cases = (
+        "serial" => p -> track(ramp(p), REBUILT_POINT, Beam(3e9); time=0.3, nturns=3, dt_turn=0.2)[2],
+        "threaded" => p -> sum(THREADED_WEIGHTS .* track!(copy(THREADED_BUNCH), ramp(p), Beam(3e9);
+                                                       time=0.3, nturns=3, dt_turn=0.2, threaded=true)),
+        "threaded, one magnet" => p -> track!(copy(THREADED_BUNCH), one_magnet(p), Beam(3e9);
+                                              time=0.3, threaded=true)[1, 2],
+        "materialize_lattice" =>
+            p -> track(materialize_lattice(ramp(p); time=0.3), REBUILT_POINT, Beam(3e9))[2],
+        "misaligned" => p -> track(misaligned(p), REBUILT_POINT, Beam(3e9))[2],
+        "rolled, with ordinary matrices" => p -> track(rolled(p), REBUILT_POINT, Beam(3e9))[2])
+    p = [1.2, 0.4]
+    @testset "$name" for (name, f) in cases
+        difference = map(1:2) do i
+            h = 1e-3 * abs(p[i])
+            value(s) = (q = copy(p); q[i] += s * h; f(q))
+            (8 * (value(1) - value(-1)) - (value(2) - value(-2))) / 12h
+        end
+        for mode in (Enzyme.Forward, Enzyme.Reverse)
+            @test collect(Enzyme.gradient(Enzyme.set_runtime_activity(mode), f, p)[1]) ≈ difference rtol=1e-8
+        end
+    end
+end
+
 @testset "The Jacobian of a lost particle is NaN" begin
     beam = Beam(3e9)
     # the first particle passes |x| = 1 in the first drift and returns to the axis

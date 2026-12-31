@@ -159,13 +159,13 @@ Each keyword can be a `Number`, `Function`, or `TimeDependentParam`.
 
 # Enzyme
 
-Forward mode only:
+Forward and reverse mode:
 
 ```julia
 using Enzyme, StaticArrays
 ramp(k) = Lattice(AbstractElement[timed(Quadrupole(0.25, 1.2); k1=k[1] + 0.1 * sin(Time()))])
 f(k) = track(ramp(k), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9); time=0.3)[2]
-gradient(set_runtime_activity(Forward), f, [1.2])[1]      # [∂px/∂k1]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂px/∂k1]
 ```
 """
 function timed(elem::E; kwargs...) where {E<:AbstractElement}
@@ -184,23 +184,18 @@ end
 Evaluate time-dependent fields of `elem` at time `t`, returning a concrete
 static element suitable for tracking kernels.
 """
-function materialize(elem::TimeVaryingElement{E}, t) where {E<:AbstractElement}
+@noinline function materialize(elem::TimeVaryingElement, t)
     ctx = _to_time_context(t)
-    base = elem.base
-    updates = elem.updates
-    vals = ntuple(i -> begin
-        name = fieldname(E, i)
-        raw = hasproperty(updates, name) ? teval(getproperty(updates, name), ctx) : getfield(base, i)
-        convert(fieldtype(E, i), raw)
-    end, fieldcount(E))
-    return _raise_bend_order(E(vals...))
+    now = map(update -> teval(update, ctx), elem.updates)
+    return _raise_bend_order(_replace_element_fields(elem.base, now))
 end
 
 # A bend may get a multipole at time `t` that it did not have when it was built.
+# Neither inlined nor with a branch between two elements: Enzyme in reverse mode fails on both.
 _raise_bend_order(elem::AbstractElement) = elem
-function _raise_bend_order(elem::Union{SBend,ExactSBend,SBendSC})
+@noinline function _raise_bend_order(elem::Union{SBend,ExactSBend,SBendSC})
     order = _bend_max_order(elem.max_order, elem.polynom_a, elem.polynom_b)
-    return order == elem.max_order ? elem : _replace_element_fields(elem, (max_order=order,))
+    return _replace_element_fields(elem, (max_order=order,))
 end
 
 materialize(elem::AbstractElement, _t) = elem

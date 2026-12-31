@@ -14,7 +14,8 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   `n(z)` at any phase-space point with the amplitude-dependent spin tune. Beam-beam lenses
   turn the spin too. Checked against direct integration of that equation; see the new page on
   spin. `Beam` has a new last field and keyword `anomaly`, `(g-2)/2`, set from the mass for
-  common particles.
+  common particles. Enzyme differentiates all of them with respect to the lattice, the beam and the
+  coordinates, in forward and reverse mode.
 - **Radiative polarization.** `radiative_polarization` gives the equilibrium polarization of an
   electron ring and its build-up time (Derbenev and Kondratenko), and
   `track_spin!(...; sokolov_ternov=:average)` or `:random` adds the spin flips to tracking.
@@ -58,6 +59,14 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   of a `TwissResult`, for example in `transition_gamma`: an optional number stored in the result made
   Enzyme corrupt the memory. They are stored in a vector now and read as before, but inside a
   derivative reading one of an open line is an error, not `nothing`.
+- **The gradient of `track!` with `threaded=true` could be zero, without an error, in Enzyme's
+  reverse mode if the lattice has `timed` elements**, for example a quadrupole with
+  `k1 = p[1] + 0.1 * sin(Time())`; other lattices gave an error. It is right now. If you used such a
+  gradient, compute it again. Forward mode was right.
+- **Enzyme in reverse mode failed on `timed` elements, `materialize_lattice`, and the optics of a
+  ring whose magnets have `rad=1` or `rad=2`** (`EnzymeNoTypeError`). All of these work, and
+  `refine_lattice` on Julia 1.13. In forward mode `refine_lattice` works on Julia 1.12 too.
+  Tracking is bit-for-bit unchanged.
 - **Enzyme could not differentiate `track!` with `threaded=true` and `cpu_batch_linepass!` on
   Julia 1.13** (`IllegalTypeAnalysisException`). The turn counter of the threaded loop had no
   concrete type. Tracking is bit-for-bit unchanged.

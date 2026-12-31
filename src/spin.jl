@@ -231,8 +231,9 @@ end
     return r1, _spin_bend_kick(q, r[2], r[4], r1[2], r1[4], r[6], K * irho, design * K, sc)
 end
 
-function _spin_body(r::SVector{6}, q::SVector, L::T, polynom_a, polynom_b, irho::T,
-                    max_order::Int, num_steps::Int, rad::Int, sc::SpinContext{T}) where T
+# Inlined, or Enzyme fails at run time on series coordinates.
+@inline function _spin_body(r::SVector{6}, q::SVector, L::T, polynom_a, polynom_b, irho::T,
+                            max_order::Int, num_steps::Int, rad::Int, sc::SpinContext{T}) where T
     mode = _spin_radiation_mode(rad, sc)
     mode == 0 || num_steps > 0 ||
         throw(ArgumentError("radiating thick magnets require num_int_steps > 0"))
@@ -367,8 +368,9 @@ end
     iszero(R) && return q
     c, s = R[1, 1], R[1, 3]
     tolerance = T(8) * sqrt(eps(T))
-    turned = SMatrix{6,6,T}(c, 0, -s, 0, 0, 0,  0, c, 0, -s, 0, 0,  s, 0, c, 0, 0, 0,
-                            0, s, 0, c, 0, 0,  0, 0, 0, 0, 1, 0,  0, 0, 0, 0, 0, 1)
+    o, e = zero(T), one(T)
+    turned = SMatrix{6,6,T,36}(c, o, -s, o, o, o,  o, c, o, -s, o, o,  s, o, c, o, o, o,
+                               o, s, o, c, o, o,  o, o, o, o, e, o,  o, o, o, o, o, e)
     maximum(abs, R - turned) < tolerance && abs(c * c + s * s - one(T)) < tolerance ||
         throw(ArgumentError(
             "spin tracking needs `r1` and `r2` to be rotations about the beam axis; " *
@@ -378,12 +380,12 @@ end
 
 @inline function _spin_entrance(elem, r, q)
     r = apply_misalignment(r, elem.t1)
-    iszero(elem.r1) || (r = elem.r1 * r)
+    iszero(elem.r1) || (r = _rotate(elem.r1, r))
     return r, _spin_roll(_spin_offset(q, elem.t1), elem.r1)
 end
 
 @inline function _spin_exit(elem, r, q)
-    iszero(elem.r2) || (r = elem.r2 * r)
+    iszero(elem.r2) || (r = _rotate(elem.r2, r))
     r = apply_misalignment(r, elem.t2)
     return r, _spin_offset(_spin_roll(q, elem.r2), elem.t2)
 end
@@ -955,6 +957,19 @@ coordinates `r`: its coordinates at the end and the 3 x 3 rotation `R` with
 
 The spin components are those along `x`, `y` and `s` of the local reference frame, so a
 particle on the axis of a bend of angle `θ` turns by `-aγθ` about `y`.
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme, StaticArrays
+line(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3)])
+f(k) = spin_map(line(k), SVector(0.0, 0.0, 1e-3, 0.0, 0.0, 0.0), Beam(3e9))[2][3, 2]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂R₃₂/∂k1]
+```
+
+For Taylor-series coordinates `r` forward mode only.
 """
 function spin_map(lat::Lattice, r::SVector{6}, beam::Beam; kwargs...)
     _check_spin_beam(beam)
@@ -1018,6 +1033,24 @@ The build-up takes minutes to hours in a storage ring, 1e7 turns and more;
 [`radiative_polarization`](@ref) gives the equilibrium and its time directly.
 
 Collective elements and Lorentz boosts are not supported.
+
+# Enzyme
+
+Forward and reverse mode, also with `threaded=true`, radiation and spin flips:
+
+```julia
+using Enzyme
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+bunch = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+spins = [0.0 0.0 1.0; 0.0 1.0 0.0]
+f(k) = sum(track_spin!(copy(bunch), copy(spins), ring(k), Beam(3e9); nturns=10)[2][:, 2])
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-4])[1]      # ∂(ΣS_y)/∂k
+```
+
+With `sokolov_ternov=:random` it is the derivative for the flips that happen; how their number
+changes is not in it. Use `:average` for that.
 """
 function track_spin!(coords::Matrix{T}, spins::Matrix{T}, lat::Lattice, beam::Beam;
                      nturns::Integer=1, lost::Union{Nothing,AbstractVector}=nothing,
@@ -1093,6 +1126,20 @@ end
 Track coordinates and spins through `lat`, a line or a ring, and return both. See
 [`track_spin!`](@ref), which tracks a bunch in place, for the keywords, and
 [`spin_map`](@ref) for the rotation itself.
+
+# Enzyme
+
+Forward and reverse mode, with respect to the coordinates, the spins, the lattice and the beam:
+
+```julia
+using Enzyme, StaticArrays
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+r, S = SVector(0.0, 0.0, 1e-3, 0.0, 0.0, 0.0), SVector(0.0, 0.0, 1.0)
+f(k) = track_spin(ring(k), r, S, Beam(3e9); nturns=10)[2][2]
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-4])[1]      # [∂S_y/∂k1, ∂S_y/∂kick]
+```
 """
 function track_spin(lat::Lattice, r::SVector{6,A}, S::SVector{3,B}, beam::Beam; kwargs...) where {A,B}
     T = float(promote_type(A, B))
@@ -1159,6 +1206,19 @@ one, and is `aγ mod 1` in a flat ring of positive bends. `(n0, tune)` and
 ```julia
 spin = closed_orbit_spin(ring, beam)
 spin.tune, spin.n0[1, :]
+```
+
+# Enzyme
+
+Forward and reverse mode. The derivative includes the change of the closed orbit:
+
+```julia
+using Enzyme
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(k) = closed_orbit_spin(ring(k), Beam(3e9)).n0[1, 3]
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-4])[1]      # [∂n₀ₛ/∂k1, ∂n₀ₛ/∂kick]
 ```
 """
 function closed_orbit_spin(lat::Lattice, beam::Beam{T}; dp::Real=zero(T),
@@ -1243,6 +1303,21 @@ that is lost gives `NaN`.
 
 Radiation is ignored. The particle must stay on a torus: a chaotic orbit has no such
 average, and `error` does not fall.
+
+# Enzyme
+
+Forward and reverse mode. The derivative converges more slowly with the number of turns than the
+field itself, and `error` does not show it; raise `min_turns` if it must be accurate:
+
+```julia
+using Enzyme, StaticArrays
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+r = SVector(1e-4, 0.0, 1e-4, 0.0, 0.0, 0.0)
+f(k) = invariant_spin_field(ring(k), r, Beam(3e9); min_turns=512).n[3]
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-4])[1]      # [∂nₛ/∂k1, ∂nₛ/∂kick]
+```
 """
 function invariant_spin_field(lat::Lattice, coords::AbstractMatrix{T}, beam::Beam; dp::Real=zero(T),
                               orbit::Union{Nothing,AbstractVector}=nothing, tol::Real=1e-9,
@@ -1398,12 +1473,16 @@ _polarization_steps(n::Int, turn) = (m = max(n, 4, ceil(Int, abs(turn) / 0.15));
 _for_polarization(elem::AbstractElement, aγ) = elem
 _for_polarization(elem::_SLICED_MULTIPOLE, aγ) = _replace_element_fields(elem, (
     num_int_steps=_polarization_steps(elem.num_int_steps, 0.0), rad=0))
-function _for_polarization(elem::_SLICED_BEND, aγ)
-    n = _polarization_steps(elem.num_int_steps, aγ * elem.angle)
-    elem isa ExactSBend && elem.num_int_steps == 0 && return _replace_element_fields(elem, (
-        num_int_steps=n, rad=0, polynom_a=zero(elem.polynom_a), polynom_b=zero(elem.polynom_b),
-        kick_angle=zero(elem.kick_angle)))
-    return _replace_element_fields(elem, (num_int_steps=n, rad=0))
+_for_polarization(elem::_SLICED_BEND, aγ) = _replace_element_fields(elem, (
+    num_int_steps=_polarization_steps(elem.num_int_steps, aγ * elem.angle), rad=0))
+# An `ExactSBend` without steps has no multipoles, and must not get them with the steps. The
+# factor is there because Enzyme in reverse mode fails on a branch between two elements.
+function _for_polarization(elem::ExactSBend{T}, aγ) where T
+    on = T(elem.num_int_steps != 0)
+    return _replace_element_fields(elem, (
+        num_int_steps=_polarization_steps(elem.num_int_steps, aγ * elem.angle), rad=0,
+        polynom_a=on * elem.polynom_a, polynom_b=on * elem.polynom_b,
+        kick_angle=on * elem.kick_angle))
 end
 _for_polarization(elem::Wiggler, aγ) = Wiggler(elem.L; name=elem.name, lw=elem.lw, Bmax=elem.Bmax,
     Nsteps=max(elem.Nsteps, _wiggler_steps(elem.By, elem.Bx, 40)), By=elem.By, Bx=elem.Bx,
@@ -1416,6 +1495,9 @@ function _for_polarization(elem::LBend, aγ)
                  gap=elem.full_gap, t1=elem.t1, t2=elem.t2, r1=elem.r1, r2=elem.r2,
                  num_int_steps=_polarization_steps(4, aγ * elem.angle))
 end
+
+# Only compared with a limit; the Enzyme extension marks it as having no derivative.
+_smallest_singular_value(A::AbstractMatrix) = minimum(svdvals(A))
 
 # One turn from `r` with samples of the field in the magnets and, with zero length, at every
 # element boundary.
@@ -1458,6 +1540,22 @@ integrated in steps small enough for the spin. `h` is the step of the finite dif
 p = radiative_polarization(ring, beam)
 p.polarization, p.time / 60        # equilibrium, and minutes to reach it
 ```
+
+# Enzyme
+
+Forward and reverse mode:
+
+```julia
+using Enzyme
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(k) = radiative_polarization(ring(k), Beam(3e9)).polarization
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-3])[1]      # [∂P/∂k1, ∂P/∂kick]
+```
+
+It compiles for up to two minutes. `∂n/∂δ` is a finite difference, which limits the derivative
+to about six digits.
 """
 function radiative_polarization(lat::Lattice, beam::Beam{T}; dp::Real=zero(T),
                                 orbit::Union{Nothing,AbstractVector}=nothing,
@@ -1467,7 +1565,10 @@ function radiative_polarization(lat::Lattice, beam::Beam{T}; dp::Real=zero(T),
     _require_periodic(lat, "radiative_polarization")
     h > 0 || throw(ArgumentError("h must be positive"))
     aγ = beam.anomaly * beam.gamma
-    elements = [_for_polarization(e, aγ) for e in _resolved_elements(lat, TimeContext(0.0))]
+    elements = AbstractElement[]                             # see `_elements_at`
+    for e in _resolved_elements(lat, TimeContext(0.0))
+        push!(elements, _for_polarization(e, aγ))
+    end
     fine = Lattice(elements; periodic=true)
     if orbit !== nothing         # that of the finer steps, next to the given one
         orbit = find_closed_orbit_6d(fine, beam; x0=SVector{6,T}(orbit))
@@ -1491,8 +1592,7 @@ function radiative_polarization(lat::Lattice, beam::Beam{T}; dp::Real=zero(T),
     R = across' * _rotation_matrix(centre[last_sample][2]) * across
     M = jacobian(last_sample)
     system = kron(M', Matrix{T}(I, 2, 2)) - kron(Matrix{T}(I, 6, 6), Matrix(R))
-    smallest = minimum(svdvals(system))
-    smallest > 1e-9 || throw(ArgumentError(
+    _smallest_singular_value(system) > 1e-9 || throw(ArgumentError(
         "radiative_polarization: the spin tune $(on_orbit.tune) lies on a resonance ν = k ± Q " *
         "of first order, where the invariant spin field has no linear part"))
     N = across * reshape(system \ vec(Matrix(across' * turned(last_sample))), 2, 6)

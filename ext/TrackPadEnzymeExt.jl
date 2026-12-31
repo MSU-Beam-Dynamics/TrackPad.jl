@@ -247,6 +247,9 @@ end
 
 include("enzyme_series_rules.jl")
 
+# It only decides whether there is a solution. LAPACK's singular values have no rule.
+Enzyme.EnzymeRules.inactive(::typeof(TrackPad._smallest_singular_value), args...) = nothing
+
 # Replaced by `true` when Enzyme compiles a derivative; see `_newton_closed_orbit` for the use.
 @inline TrackPad._within_autodiff(::Val{:enzyme}) = Enzyme.within_autodiff()
 

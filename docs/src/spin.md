@@ -59,7 +59,25 @@ invariant_spin_field(ring, co + SVector(1e-3, 0, 1e-3, 0, 0, 5e-4), beam; orbit 
 ```
 
 `spin_map` accepts Taylor-series coordinates, which gives the derivatives of the rotation
-with respect to the orbit, and Enzyme differentiates it.
+with respect to the orbit.
+
+### Derivatives with respect to the lattice
+
+Enzyme differentiates all of these functions in forward and reverse mode. The parameters go into
+a vector, and the lattice is built inside the function:
+
+```julia
+using TrackPad, Enzyme
+
+ring(k) = Lattice(AbstractElement[Quadrupole(0.25, k[1]), Drift(0.5), SBend(1.0, 0.3),
+                                  Corrector(0.0, 0.0, k[2]), Drift(0.5),
+                                  Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+f(k) = closed_orbit_spin(ring(k), Beam(3e9)).n0[1, 3]
+gradient(set_runtime_activity(Reverse), f, [1.2, 1e-4])[1]      # [∂n₀ₛ/∂k1, ∂n₀ₛ/∂kick]
+```
+
+The docstring of each function has such an example, and the [guide](guide.md#What-Enzyme-can-differentiate)
+lists the exceptions: Taylor-series coordinates in forward mode only, and no GPU arrays.
 
 ### On a GPU
 

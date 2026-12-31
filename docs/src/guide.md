@@ -476,8 +476,8 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 | `track`, `track!`, `linepass`, `linepass!`, and `pass!` of every element, with radiation and longitudinal wakes | yes | yes |
 | `track!` and `batch_linepass!` with a `GPULattice` in CPU arrays | yes | yes |
 | `param_sweep_linepass!` in CPU arrays | yes | yes, but compiles for minutes |
-| `timed` elements, `materialize_lattice` | yes | no |
-| `refine_lattice` | only Julia 1.13 | no |
+| `timed` elements, `materialize_lattice` | yes | yes |
+| `refine_lattice` | yes | only Julia 1.13 |
 | `track!` with `threaded=true`, `cpu_batch_linepass!` | yes | yes |
 | `transfer_map`, `one_turn_map`, `findm66`, `fastfindm66` and their `_refpts` forms | yes | yes |
 | `tpsa_map`, `polyseries_one_turn_map`, `polyseries_variables` | yes | yes |
@@ -485,6 +485,10 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 | `gettune`, `getchrom`, `twissPropagate`, `periodicEdwardsTengTwiss` | yes | yes |
 | `find_closed_orbit_4d`, `find_closed_orbit_6d` | yes | yes |
 | `beam_covariance` | yes | yes |
+| `track_spin`, `track_spin!`, with radiation, spin flips and threads | yes | yes |
+| `spin_map`, `closed_orbit_spin`, `invariant_spin_field`, `radiative_polarization` | yes | yes |
+| `spin_map` for Taylor-series coordinates | yes | no |
+| `track_spin!` and `invariant_spin_field` with a `GPULattice` in CPU arrays | yes | yes, but compiles for minutes |
 | `gaussian_distribution`, `matched_gaussian`, `matched_covariance`, `match_moments!`, `projected_emittances`, `eigenemittances` | no | no |
 | `total_length`, `spos`, `deltap_from_deltae`, `deltae_from_deltap` | yes | yes |
 | `gaussian_beam_field`, `faddeeva_w`, `beambeam_amplitude`, `wakefieldfunc`, `wakefieldfunc_RLCWake`, `physical_wake_scale` | yes | yes |
@@ -495,6 +499,10 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 - The derivative of a lost particle is zero although its coordinates are `NaN`, so an optimizer sees
   a flat function there. Check the coordinates too.
 - Make a random bunch outside of the derivative, and take emittances from `beam_covariance`.
+- Give misalignments as static arrays, `t1=SVector(…)` and `r1=SMatrix{6,6}(…)`. Enzyme 0.13.243
+  has a bug with a 6 x 6 matrix written out as `[c 0 s …; …]` inside the function: forward mode
+  returns a **wrong number without an error**, and reverse mode fails. Several ordinary arrays
+  together (`t1`, `r1` and `r2`) are an error in reverse mode.
 
 ## TPSA Transfer Maps
 
