@@ -210,6 +210,146 @@ threaded_sum(p, threaded) = sum(THREADED_WEIGHTS .* track!(
     end
 end
 
+const TIMED_POINT = SVector(1e-3, 2e-4, 5e-4, -1e-4, 1e-3, 2e-4)
+timed_sum(lat; kwargs...) =
+    sum(THREADED_WEIGHTS .* track!(copy(THREADED_BUNCH), lat, Beam(3e9); time=0.3, kwargs...))
+
+# Every element type of a packed lattice, and a loss that is not linear in the coordinates
+packed_ring(::Type{T}) where T = GPULattice(Lattice(AbstractElement[
+    Quadrupole(0.25, 1.2; polynom_a=SVector(0.0, 0.1, 0.0, 0.0)), Drift(0.5), Marker(),
+    SBend(0.5, 0.1, 0.02, 0.03; fint1=0.4, fint2=0.5, gap=0.02, fringe_bend_entrance=1, fringe_bend_exit=2),
+    Sextupole(0.1, 5.0), Octupole(0.1, 50.0), Solenoid(0.2, 0.3), Quadrupole(0.25, -1.2),
+    ThinMultipole(0.1, SVector(1e-5, 0.01, 0.1, 0.0), SVector(2e-5, 0.02, 0.3, 1.0)),
+    RFCavity(0.1, 1e6, 5e8, 0.01; energy=3e9, charge=-1.0, fringe_entrance=1, fringe_exit=1),
+    Corrector(0.1, 1e-5, 2e-5), Patch(; x_offset=1e-4, y_offset=2e-4, z_offset=1e-3, x_pitch=1e-4, y_pitch=2e-4, tilt=0.01),
+    StrongThinGaussianBeam(1e-7, 2e-3, 1e-3; xoffset=1e-4, yoffset=2e-4), Drift(0.5)]; periodic=true), Beam(3e9); dtype=T)
+const LOSS_WEIGHTS = [cos(0.3i + j) for i in 1:40, j in 1:6]
+loss_derivative(final) = eltype(final).(LOSS_WEIGHTS .* (1 .+ 400 .* final))
+
+# The same gradient from forward mode, one parameter after the other
+function forward_gradient(coordinates, gl, parameters, nturns)
+    go!(x, gl) = (track!(x, gl; nturns=nturns); nothing)
+    return map(parameters) do (element, slot)
+        table = zero(gl.fparams); table[slot, element] = 1
+        tangent = GPULattice(gl.elem_types, table, gl.iparams, gl.n_elems, zero(gl.beti), gl.periodic)
+        x, dx = copy(coordinates), zero(coordinates)
+        Enzyme.autodiff(Enzyme.Forward, Enzyme.Const(go!), Enzyme.Const, Enzyme.Duplicated(x, dx),
+                        Enzyme.Duplicated(gl, tangent))
+        sum(ifelse.(isnan.(x), 0, loss_derivative(x) .* dx))
+    end
+end
+
+@testset "The gradient with respect to a packed lattice" begin
+    T = Float64
+    gl = packed_ring(T)
+    coordinates = T[1e-3 * sin(1.7i * j + 0.3j) for i in 1:40, j in 1:6]
+    coordinates[7, :] = [1.5, 0, 0, 0, 0, 0]                  # lost in the first turn
+    coordinates[23, :] = [0.42, 0, 0, 0, 0, 0]                # and in the fifth
+    original = copy(coordinates)
+    everything = [(i, slot) for i in 1:Int(gl.n_elems) for slot in 1:18
+                  if !(gl.elem_types[i] == TrackPad.GPU_SBEND && slot == 8)]
+    for nturns in (1, 7)
+        gradient = zeros(length(everything))
+        @test batch_gradient!(loss_derivative, gradient, coordinates, gl, everything; nturns=nturns) === gradient
+        expected = forward_gradient(coordinates, gl, everything, nturns)
+        @test count(!iszero, expected) >= 60
+        @test all(isapprox.(gradient, expected; rtol=1e-9, atol=1e-13 * maximum(abs, expected)))
+        @test coordinates == original
+        # in portions, in another order, with one parameter twice
+        some = everything[[92, 20, 1, 20, 57]]
+        @test batch_gradient!(loss_derivative, zeros(5), coordinates, gl, some; nturns=nturns, batch_size=11) ≈
+              gradient[[92, 20, 1, 20, 57]] rtol=1e-11
+    end
+    single = batch_gradient!(loss_derivative, zeros(Float32, 3), Float32.(coordinates), packed_ring(Float32),
+                             [(1, 2), (4, 2), (5, 2)]; nturns=3)
+    @test single == batch_gradient!(final -> Float64.(loss_derivative(final)), zeros(Float32, 3), Float32.(coordinates),
+                                    packed_ring(Float32), [(1, 2), (4, 2), (5, 2)]; nturns=3)
+    @test single ≈ batch_gradient!(loss_derivative, zeros(3), coordinates, gl, [(1, 2), (4, 2), (5, 2)]; nturns=3) rtol=1e-4
+
+    # the function may overwrite the coordinates, and sees the lost particles
+    seen = Int[]
+    g = batch_gradient!(zeros(1), coordinates, gl, [(1, 2)]; nturns=5) do final
+        append!(seen, findall(isnan, final[:, 1]))
+        final .= loss_derivative(final)
+    end
+    @test seen == [7, 23]
+    @test g ≈ forward_gradient(coordinates, gl, [(1, 2)], 5) rtol=1e-10
+
+    # parameters behind the lattice, as in the documentation
+    fodo(p) = Lattice(AbstractElement[Quadrupole(0.25, p[1]), Drift(p[2]), Quadrupole(0.25, -p[1]), Drift(p[2])])
+    parameters = [(1, 2), (2, 1), (3, 2), (4, 1)]
+    entries(p) = (t = GPULattice(fodo(p), Beam(3e9); dtype=T).fparams; [t[slot, i] for (i, slot) in parameters])
+    p = [1.2, 1.0]
+    table = batch_gradient!(loss_derivative, zeros(4), coordinates, GPULattice(fodo(p), Beam(3e9); dtype=T), parameters)
+    chained = Enzyme.jacobian(Enzyme.set_runtime_activity(Enzyme.Forward), entries, p)[1]' * table
+    @test chained ≈ [table[1] - table[3], table[2] + table[4]] rtol=1e-12
+
+    @test batch_gradient!(loss_derivative, ones(1), coordinates, gl, [(1, 2)]; nturns=0) == [0]
+    @test isempty(batch_gradient!(loss_derivative, T[], coordinates, gl, Tuple{Int,Int}[]))
+    wrong(parameters; f=loss_derivative, x=coordinates, l=gl, kw...) =
+        batch_gradient!(f, zeros(length(parameters)), x, l, parameters; kw...)
+    @test_throws BoundsError wrong([(15, 2)])
+    @test_throws BoundsError wrong([(1, 19)])
+    @test_throws ArgumentError wrong([(4, 8)])                # derived from angle and length
+    @test_throws ArgumentError wrong([(1, 2, 3)])
+    @test_throws ArgumentError wrong([(1, 2)]; nturns=-1)
+    @test_throws ArgumentError wrong([(1, 2)]; batch_size=0)
+    @test_throws ArgumentError wrong([(1, 2)]; nturns=2, l=GPULattice(fodo(p), Beam(3e9); dtype=T))
+    @test_throws DimensionMismatch wrong([(1, 2)]; f=final -> final[:, 1:2])
+    @test_throws DimensionMismatch wrong([(1, 2)]; x=zeros(3, 5))
+    @test_throws DimensionMismatch batch_gradient!(loss_derivative, zeros(2), coordinates, gl, [(1, 2)])
+end
+
+@testset "The first gradient on several threads returns" begin
+    # Threads that compile the same derivative at the same time wait for each other forever.
+    script = """
+        using TrackPad, Enzyme
+        gl = GPULattice(Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0)]), Beam(3e9); dtype=Float64)
+        g = batch_gradient!(identity, zeros(1), fill(1e-3, 500, 6), gl, [(1, 2)])
+        exit(Threads.nthreads() == 4 && isfinite(g[1]) && g[1] != 0 ? 0 : 1)
+        """
+    process = run(`$(Base.julia_cmd()) -t 4 --startup-file=no --project=$(Base.active_project()) -e $script`; wait=false)
+    finished = timedwait(() -> process_exited(process), 300.0) === :ok
+    finished || kill(process, Base.SIGKILL)
+    @test finished && success(process)
+end
+
+@testset "Enzyme through time-dependent elements" begin
+    # They are replaced by the elements of the moment on every turn. In reverse mode this was an
+    # error, or for a single turn with threads a gradient of zero without an error, also for the
+    # magnets that do not depend on time.
+    ramp(p) = Lattice(AbstractElement[
+        timed(Quadrupole(0.25, 1.2); k1=p[1] * (1 + 0.1 * sin(Time()))), Drift(1.0),
+        timed(SBend(1.0, 0.1); e1=p[2] * Time()), Drift(1.0)]; periodic=true)
+    one_magnet(p) = Lattice(AbstractElement[
+        timed(Quadrupole(0.25, 1.2); k1=p[1] + p[2] * sin(Time())), Drift(1.0)])
+    beside(p) = Lattice(AbstractElement[
+        timed(Quadrupole(0.25, 1.2); k1=1.1 + 0.1 * sin(Time())), Drift(1.0),
+        Quadrupole(0.25, p[1]), Drift(p[2])])
+    cases = (
+        "one particle" => p -> track(ramp(p), TIMED_POINT, Beam(3e9); time=0.3, nturns=3, dt_turn=0.2)[2],
+        "serial" => p -> timed_sum(ramp(p)),
+        "threaded" => p -> timed_sum(ramp(p); nturns=3, dt_turn=0.2, threaded=true),
+        "threaded, one turn" => p -> timed_sum(ramp(p); threaded=true),
+        "threaded, one turn, one magnet" => p -> timed_sum(one_magnet(p); threaded=true),
+        "threaded, one turn, the other elements" => p -> timed_sum(beside(p); threaded=true),
+        "materialize_lattice" =>
+            p -> track(materialize_lattice(ramp(p); time=0.3), TIMED_POINT, Beam(3e9))[2],
+        "transfer_map" => p -> transfer_map(ramp(p), Beam(3e9))[2, 1])
+    p = [1.2, 0.4]
+    @testset "$name" for (name, f) in cases
+        difference = map(1:2) do i
+            h = 1e-3 * abs(p[i])
+            value(s) = (q = copy(p); q[i] += s * h; f(q))
+            (8 * (value(1) - value(-1)) - (value(2) - value(-2))) / 12h
+        end
+        rtol = name == "transfer_map" ? 1e-5 : 1e-8         # it contains a difference itself
+        for mode in (Enzyme.Forward, Enzyme.Reverse)
+            @test collect(Enzyme.gradient(Enzyme.set_runtime_activity(mode), f, p)[1]) ≈ difference rtol=rtol
+        end
+    end
+end
+
 @testset "The Jacobian of a lost particle is NaN" begin
     beam = Beam(3e9)
     # the first particle passes |x| = 1 in the first drift and returns to the axis

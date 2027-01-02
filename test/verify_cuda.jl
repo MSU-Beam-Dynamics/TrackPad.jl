@@ -127,7 +127,8 @@ end
     for T in (Float32, Float64), beam in (Beam(3e9), Beam(kinetic=20e6, mass=M_PROTON, charge=1.0))
         for elements in (returning_line(T), supported_gpu_elements(T, T(beam.energy)))
             lat = Lattice(AbstractElement[elements...]; periodic=true)
-            coords = extreme_coordinates(T, 2000)
+            # the last particle is kept, by the first line as the only one of the slow protons
+            coords = vcat(extreme_coordinates(T, 2000), T[-0.9 0 0 0 0 0])
             expected = track!(copy(coords), GPULattice(lat, beam; dtype=T); nturns=2)
             device = CUDA.CuArray(coords)
             CUDA.@sync track!(device, gpu_adapt(lat, beam, CUDA.CUDABackend(); dtype=T); nturns=2)
@@ -227,4 +228,33 @@ end
         label="Float64 Enzyme Hessian",
     )
     @test hessian_actual == permutedims(hessian_actual, (1, 2, 4, 3))
+end
+
+@testset "CUDA gradient with respect to the lattice" begin
+    beam = Beam(3e9)
+    ring = Lattice(AbstractElement[
+        Quadrupole(0.25, 1.2), Drift(0.5), SBend(0.5, 0.1, 0.02, 0.03), Sextupole(0.1, 5.0),
+        Octupole(0.1, 50.0), Solenoid(0.2, 0.3), Quadrupole(0.25, -1.2), Corrector(0.1, 1e-5, 2e-5),
+        RFCavity(0.1, 1e6, 5e8; energy=3e9, charge=-1.0), StrongThinGaussianBeam(1e-7, 2e-3, 1e-3), Drift(0.5)]; periodic=true)
+    parameters = [(i, slot) for i in 1:length(ring) for slot in (1, 2, 3)]
+    for (T, tol) in ((Float64, 1e-10), (Float32, 1e-3))
+        coordinates = initial_coordinates(T, 5000)
+        coordinates[17, 1] = 1.5                              # lost
+        dloss(final) = 2 .* final .+ T(1e-3)
+        expected = batch_gradient!(dloss, zeros(T, length(parameters)), coordinates,
+                                   GPULattice(ring, beam; dtype=T), parameters; nturns=5)
+        gl = gpu_adapt(ring, beam, CUDA.CUDABackend(); dtype=T)
+        @test count(!iszero, expected) >= 20 && all(isfinite, expected)
+        on_host(final) = 2 .* Array(final) .+ 1e-3             # Float64 also for Float32
+        for (gradient, batch_size, dloss) in ((zeros(T, length(parameters)), nothing, dloss),
+                                              (CUDA.zeros(T, length(parameters)), 1234, on_host))
+            batch_gradient!(dloss, gradient, CUDA.CuArray(coordinates), gl, parameters; nturns=5, batch_size=batch_size)
+            @test maximum(abs, Array(gradient) - expected) <= tol * maximum(abs, expected)
+        end
+        # all these elements in a Jacobian, too; the cavity was an error
+        jacobian = batch_jacobian!(CUDA.zeros(T, 5000, 6, 6), CUDA.CuArray(coordinates), gl)
+        reference = batch_jacobian!(zeros(T, 5000, 6, 6), coordinates, GPULattice(ring, beam; dtype=T))
+        @test isnan.(Array(jacobian)) == isnan.(reference)
+        @test maximum(abs, filter(!isnan, Array(jacobian) - reference)) <= tol * maximum(abs, filter(!isnan, reference))
+    end
 end

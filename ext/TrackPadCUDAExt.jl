@@ -65,4 +65,11 @@ function TrackPad.gpu_adapt(ps::TrackPad.ParamSweepLattice, ::CUDA.CUDABackend)
     return Adapt.adapt(CUDA.CuArray, ps)
 end
 
+# CUDA takes `sincos` from a library function of NVIDIA that Enzyme cannot differentiate, so that
+# the derivatives of an RF cavity failed on the device. It knows `sin` and `cos`.
+CUDA.@device_override @inline function TrackPad._finite_sincos(w::Union{Float32,Float64})
+    angle = TrackPad._finite_angle(w)
+    return sin(angle), cos(angle)
+end
+
 end # module TrackPadCUDAExt

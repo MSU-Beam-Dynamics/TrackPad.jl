@@ -20,7 +20,7 @@ implementation of the physics to keep in sync.
 | you need | version | for |
 |---|---|---|
 | Julia | 1.12 or newer | everything; tested on 1.12 and 1.13 |
-| Enzyme | 0.13.243 or newer (0.13 series) | derivatives only; not installed by default |
+| Enzyme | 0.13.245 or newer (0.13 series) | derivatives only; not installed by default |
 
 TrackPad and [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl), which it needs
 for its optics, are not in the General registry yet. Install both from GitHub in one step:
@@ -44,6 +44,9 @@ TrackPad — no configuration needed:
 | NVIDIA GPU (`Float32`/`Float64`) | `using CUDA` | `Pkg.add("CUDA")` |
 | Apple GPU (`Float32`) | `using Metal` | `Pkg.add("Metal")` |
 | lattice plots | `using CairoMakie` | `Pkg.add("CairoMakie")` |
+
+Derivatives on an NVIDIA GPU need CUDA 6. Metal and Enzyme cannot be installed in the same
+environment at present, so there are no derivatives on Apple GPUs.
 
 ## Quick start
 
@@ -111,7 +114,7 @@ before comparing with another code.
 | **Elements** | drifts, quadrupoles, sextupoles, octupoles, thin multipoles, sector/rectangular/exact bends with AT-style or hard-edge fringes, RF/crab/accelerating cavities, solenoids, wigglers, correctors, patches, beam–beam (Bassetti–Erskine, synchro-beam slices), longitudinal wakes; turn-by-turn or real-time parameters via `timed` |
 | **Optics** | `gettune`, `getchrom`, `twiss` (rings and lines: Twiss, dispersion, αc, ξ; optional ξ₂, I1–I5, ∂Q/∂J; from TPSA maps by default or from tracking; `periodic_twiss`/`transport_twiss`), `one_turn_map`, `find_closed_orbit_4d/6d`, plus JuTrack-style `findm66`, `twissring` |
 | **Beams** | `Beam`; `matched_gaussian` / `gaussian_distribution` with exact finite-sample moments; `beam_covariance`, `projected_emittances`, `eigenemittances` |
-| **Maps & derivatives** | `tpsa_map`; Enzyme derivatives of tracking and optics with respect to lattice parameters, forward and reverse; `batch_jacobian!`, `batch_hessian_vector_product!`, `batch_hessian!` (Enzyme) |
+| **Maps & derivatives** | `tpsa_map`; Enzyme derivatives of tracking and optics with respect to lattice parameters, forward and reverse; on the CPU and NVIDIA GPUs `batch_gradient!` with respect to a packed lattice, and `batch_jacobian!`, `batch_hessian_vector_product!`, `batch_hessian!` with respect to the coordinates |
 | **I/O** | `read_pals`, `write_pals`, `read_madx` |
 
 ## Documentation

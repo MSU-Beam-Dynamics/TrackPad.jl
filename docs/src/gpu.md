@@ -39,6 +39,15 @@ using TrackPad, CUDA
 Install the backend package in the active environment, then load it with
 TrackPad. The corresponding extension activates automatically.
 
+CUDA 5 and 6 both work for tracking. The [derivatives](@ref gpu_derivatives) also need Enzyme, and
+Enzyme 0.13.245 or newer can only be installed together with CUDA 6. `Pkg` chooses matching versions
+if you add both in one step:
+
+```julia
+using Pkg
+Pkg.add(["CUDA", "Enzyme"])
+```
+
 ---
 
 ## Core Types
@@ -166,7 +175,7 @@ k1_vals = MtlArray(Float32.(range(0.8, 1.6; length = N)))
 ps = ParamSweepLattice(gl, [(qf_idx, 2, k1_vals)])
 ```
 
-### Float parameter slot reference
+### [Float parameter slot reference](@id gpu_slots)
 
 | Element | Slot | Meaning |
 |---------|------|---------|
@@ -269,9 +278,9 @@ cpu_batch_linepass!(coords, ring, beam, 100)    # repeated periodic passes
 
 ---
 
-## Use Case 4: Batched Derivatives
+## [Use Case 4: Batched Derivatives](@id gpu_derivatives)
 
-Load Enzyme together with TrackPad and the GPU backend:
+These run on CPU arrays and on NVIDIA GPUs. Load Enzyme together with TrackPad and CUDA:
 
 ```julia
 using TrackPad, CUDA, Enzyme
@@ -294,6 +303,71 @@ The layout is
 `jacobian[particle, output_coordinate, input_coordinate]`. The input
 coordinates are not modified. A `Float64` Jacobian requires 288 bytes per
 particle, or approximately 275 MiB for one million particles.
+
+### [Gradients with respect to the lattice](@id gpu_lattice_gradient)
+
+`batch_gradient!` gives the derivatives of a loss, one number that depends on the tracked bunch, with
+respect to any number of parameters of the lattice. You write the derivative of the loss with respect
+to the final coordinates, here for ``\sum x^2 + y^2`` after 100 turns:
+
+```julia
+parameters = [(i, 2) for i in 1:length(lat) if lat[i] isa Quadrupole]     # (element, slot)
+gradient = zeros(length(parameters))
+batch_gradient!(gradient, coordinates, gl, parameters; nturns = 100) do final
+    final[:, [2, 4, 5, 6]] .= 0
+    2 .* final
+end
+```
+
+The slots are those of the [table above](@ref gpu_slots): 1 is the length and 2 the strength.
+`final` is a matrix on the device, and lost particles are `NaN` in it. They do not contribute to the
+gradient, so leave them out of sums and means as well.
+
+For variables of your own, such as one strength for a family of magnets or a tilt that several
+elements share, multiply with the derivative of the packed table, which Enzyme takes on the CPU:
+
+```julia
+ring(p) = Lattice(AbstractElement[Quadrupole(0.25, p[1]), Drift(p[2]),
+                                  Quadrupole(0.25, -p[1]), Drift(p[2])]; periodic = true)
+parameters = [(1, 2), (2, 1), (3, 2), (4, 1)]                  # all entries that depend on p
+function entries(p)
+    table = GPULattice(ring(p), beam; dtype = Float64).fparams
+    return [table[slot, element] for (element, slot) in parameters]
+end
+
+p = [1.2, 1.0]
+gl = gpu_adapt(ring(p), beam, CUDABackend(); dtype = Float64)
+by_entry = batch_gradient!(final -> 2 .* final, zeros(4), coordinates, gl, parameters; nturns = 100)
+jacobian(set_runtime_activity(Forward), entries, p)[1]' * by_entry      # ∂loss/∂p
+```
+
+An A100 with 100,000 `Float64` particles in a ring of 287 elements, without compilation, which takes
+about half a minute for the first call:
+
+| | Time per turn | Relative to tracking |
+|:--|--:|--:|
+| `track!` | 7.7 ms | 1 |
+| forward mode, one parameter | 11.5 ms | 1.5 |
+| `batch_gradient!`, strengths of all 164 magnets | 270 ms | 35 |
+| `batch_gradient!`, all 5125 numbers of the table | 655 ms | 85 |
+
+On the CPU the 164 strengths cost 6 times the tracking. For fewer than about 20 parameters on the
+GPU, or 5 on the CPU, forward mode is faster. It gives the derivatives of the coordinates along one
+direction in the space of the parameters:
+
+```julia
+direction = zeros(size(gl.fparams)); direction[2, 1] = 1       # k1 of element 1
+dgl = GPULattice(gl.elem_types, CuArray(direction), gl.iparams, gl.n_elems, 0.0, gl.periodic)
+final = copy(coordinates); dfinal = zero(final)
+turns!(x, gl) = (track!(x, gl; nturns = 100); nothing)
+autodiff(Forward, Const(turns!), Const, Duplicated(final, dfinal), Duplicated(gl, dgl))
+sum(2 .* final .* dfinal)                                      # ∂loss/∂k1 for loss = Σ final²
+```
+
+The time grows in proportion to the number of turns. The memory grows with its square root: the
+coordinates of all particles are kept for `√nturns` turns, 1.5 GB for a million particles and 1000
+turns. The rest is limited to 1 GiB, by taking the particles in portions; set `batch_size` for
+another number of particles in each. In `Float32` the gradients agree with `Float64` to about 1e-5.
 
 ### Hessian-vector products
 
@@ -445,4 +519,5 @@ than peak dedicated-node results.
 | Space charge / `BeamBeam` / `Wake` / `Wiggler` | Rejected with `ArgumentError` |
 | Misalignment, aperture, radiation, unsupported fringe settings | Rejected when nonzero |
 | `Float64` on Metal | Not supported (Apple GPU constraint) |
+| Derivatives on Metal | Not possible at present: no version of Metal.jl can be installed together with Enzyme 0.13.245 or newer |
 | Exact nested-Enzyme CUDA Hessians | Blocked by the current Enzyme/LLVM toolchain; centered differences of Enzyme Jacobians are used |

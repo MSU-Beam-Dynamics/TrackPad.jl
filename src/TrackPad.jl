@@ -155,7 +155,52 @@ batch_hessian!(zeros(2, 6, 6, 6), coordinates, gl)[1, 5, 1, 1]      # ∂²z/∂
 ```
 """
 function batch_hessian! end
-export batch_jacobian!, batch_hessian_vector_product!, batch_hessian!
+
+"""
+    batch_gradient!(dloss, gradient, coordinates, gl, parameters;
+                    nturns=1, batch_size=nothing) -> gradient
+
+Gradient of a loss of the tracked bunch with respect to any number of parameters of the lattice,
+on the CPU or on an NVIDIA GPU. Requires `using Enzyme`, and CUDA 6 for the GPU.
+
+The loss is a number that depends on the coordinates after `nturns` turns. `dloss(final)` gets
+these as an `N x 6` matrix and returns the derivative of the loss with respect to each of them,
+another `N x 6` matrix, on the CPU or on the device. It may also compute the loss itself, and may
+overwrite `final`.
+
+- `gradient`: a vector with one entry for each parameter, on the CPU or on the device
+- `coordinates`: the `N x 6` coordinates at the start, on the device of `gl`; not changed
+- `parameters`: a vector of `(element, slot)`, with the slots of [`ParamSweepLattice`](@ref):
+  1 is the length, and 2 the strength (`k1`, `k2`, `k3`, `ks`, `angle`, `volt`, `xkick`)
+- `batch_size`: the number of particles that go backwards at the same time. More need more
+  memory. By default as many as fit in 1 GiB
+
+The strengths of all magnets together cost about 35 times as much as the tracking on an A100, and
+about 6 times on the CPU. For a few parameters forward mode through [`track!`](@ref) is faster, on
+both: see the [GPU guide](@ref gpu_lattice_gradient), also for the derivatives with respect to
+variables of your own.
+
+A lost particle has `NaN` in `final` and does not contribute to the gradient. `dloss` has to
+leave it out of sums and means over the bunch.
+
+```julia
+using Enzyme
+ring = Lattice(AbstractElement[Quadrupole(0.25, 1.2), Drift(1.0),
+                               Quadrupole(0.25, -1.2), Drift(1.0)]; periodic=true)
+gl = GPULattice(ring, Beam(3e9); dtype=Float64)
+coordinates = [1e-3 0.0 0.0 0.0 0.0 0.0; 0.0 1e-4 2e-3 0.0 0.0 0.0]
+quadrupoles = [(i, 2) for i in 1:length(ring) if ring[i] isa Quadrupole]
+# loss = Σ x² + y² after 10 turns
+batch_gradient!(zeros(2), coordinates, gl, quadrupoles; nturns=10) do final
+    final[:, [2, 4, 5, 6]] .= 0
+    2 .* final
+end      # [∂loss/∂k1 of the first quadrupole, ∂loss/∂k1 of the second]
+```
+
+This is already a derivative taken with Enzyme; do not differentiate it again.
+"""
+function batch_gradient! end
+export batch_jacobian!, batch_hessian_vector_product!, batch_hessian!, batch_gradient!
 
 # Physical constants
 export M_ELECTRON, M_PROTON

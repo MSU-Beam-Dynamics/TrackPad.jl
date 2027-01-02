@@ -178,6 +178,7 @@ cpu_batch_linepass!
 batch_jacobian!
 batch_hessian_vector_product!
 batch_hessian!
+batch_gradient!
 ```
 
 ## [Time Dependence](@id time_dependence)

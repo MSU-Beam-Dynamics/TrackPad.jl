@@ -42,7 +42,8 @@
 - Closed orbit: find_closed_orbit_4d, find_closed_orbit_6d
 - PALS subset: read_pals, write_pals
 - MAD-X subset: read_madx
-- Derivatives: batch_jacobian!, batch_hessian_vector_product!, batch_hessian!
+- Derivatives with respect to coordinates (CPU, NVIDIA): batch_jacobian!, batch_hessian_vector_product!, batch_hessian!
+- Derivatives with respect to lattice parameters (CPU, NVIDIA): batch_gradient!(dloss, gradient, coordinates, gl, [(element, slot), ...]; nturns=1); dloss(final) returns the derivative of the loss with respect to the final coordinates
 - TPSA: tpsa_map (PolySeries is a dependency)
 
 ## Constructor signatures

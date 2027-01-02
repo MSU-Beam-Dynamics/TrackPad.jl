@@ -46,7 +46,6 @@ end
     all_of_them = get(ENV, "TRACKPAD_TEST_ALL_EXAMPLES", "false") == "true"
     @testset "$name" for (name, code) in examples
         (name in SLOW_EXAMPLES && !all_of_them) && continue
-        (name == "refine_lattice" && VERSION < v"1.13") && continue     # Enzyme cannot compile it
         derivative, difference = check_example(name, code)
         @test derivative ≈ difference rtol=1e-5
     end

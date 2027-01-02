@@ -245,6 +245,7 @@ function TrackPad.batch_hessian!(
     return hessian
 end
 
+include("enzyme_gradient.jl")
 include("enzyme_series_rules.jl")
 
 # Replaced by `true` when Enzyme compiles a derivative; see `_newton_closed_orbit` for the use.

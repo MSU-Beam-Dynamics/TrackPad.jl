@@ -8,6 +8,9 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Added
 
+- `batch_gradient!`: the gradient of a loss of the tracked bunch with respect to any number of
+  parameters of a `GPULattice`, over many turns, on the CPU and on NVIDIA GPUs. The strengths of
+  all 164 magnets of a ring cost 35 times the tracking on an A100.
 - Guide: derivatives of the optics with respect to lattice parameters with Enzyme.
 - The docstring of every tracking and analysis function says whether Enzyme can differentiate it,
   with a short example, and the guide has a table. A test runs the examples as printed.
@@ -27,7 +30,11 @@ All notable changes to TrackPad.jl are recorded here. The format follows
 
 ### Changed
 
-- Enzyme 0.13.243 or newer is required for derivatives. Julia 1.12 or newer, as before.
+- Enzyme 0.13.245 or newer is required for derivatives. Older versions can give gradients of zero
+  without an error in reverse mode, also for functions of your own. Julia 1.12 or newer, as before.
+- CUDA 6 is allowed besides CUDA 5. Derivatives on an NVIDIA GPU need it: CUDA 5 cannot be installed
+  together with this version of Enzyme. No version of Metal.jl can, so there are no derivatives on
+  Apple GPUs at present.
 - The README and the manual install PolySeries and TrackPad in one step. The first command they
   gave before, for TrackPad alone, failed on Julia 1.12.
 
@@ -45,6 +52,19 @@ All notable changes to TrackPad.jl are recorded here. The format follows
   of a `TwissResult`, for example in `transition_gamma`: an optional number stored in the result made
   Enzyme corrupt the memory. They are stored in a vector now and read as before, but inside a
   derivative reading one of an open line is an error, not `nothing`.
+- **The gradient of `track!` with `threaded=true` was zero, without an error, in Enzyme's reverse
+  mode for a single turn (the default) through a lattice with any `timed` element**, for example a
+  quadrupole with `k1 = p[1] + 0.1 * sin(Time())`. The derivatives with respect to all parameters
+  of the lattice were zero, also those of magnets that do not depend on time. They are right now.
+  If you used such a gradient, compute it again. The derivatives with respect to the coordinates
+  and forward mode were right. The cause is a
+  [bug in Enzyme](https://github.com/EnzymeAD/Enzyme.jl/issues/4492), fixed in Enzyme 0.13.245. With
+  that version the old code ends with an error instead.
+- **Enzyme in reverse mode failed on `timed` elements in all other tracking and in
+  `materialize_lattice`** (`EnzymeNoTypeError`). Both work, and `refine_lattice` on Julia 1.13. In
+  forward mode `refine_lattice` works on Julia 1.12 too. Tracking is bit-for-bit unchanged.
+- `batch_jacobian!` and the other derivatives failed on NVIDIA GPUs (`KernelException`) for every
+  lattice with an RF cavity, because Enzyme does not know the `sincos` of CUDA.
 - **Enzyme could not differentiate `track!` with `threaded=true` and `cpu_batch_linepass!` on
   Julia 1.13** (`IllegalTypeAnalysisException`). The turn counter of the threaded loop had no
   concrete type. Tracking is bit-for-bit unchanged.

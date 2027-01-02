@@ -275,12 +275,14 @@ Base.iterate(lat::Lattice) = iterate(lat.elements)
 Base.iterate(lat::Lattice, state) = iterate(lat.elements, state)
 Base.eachindex(lat::Lattice) = eachindex(lat.elements)
 
-@inline function _replace_element_fields(elem::E, changes::NamedTuple) where E
-    values = ntuple(fieldcount(E)) do i
-        field = fieldname(E, i)
-        hasproperty(changes, field) ? getproperty(changes, field) : getfield(elem, i)
+# `elem` with the fields named in `changes` replaced. Generated, so that Julia knows the type of
+# every field; without that, Enzyme in reverse mode cannot differentiate it.
+@generated function _replace_element_fields(elem::E, changes::NamedTuple{names}) where {E,names}
+    fields = map(fieldnames(E)) do field
+        source = field in names ? :changes : :elem
+        return :(getfield($source, $(QuoteNode(field))))
     end
-    return E(values...)
+    return :(E($(fields...)))
 end
 
 @inline function _slice_kick_angle(kick_angle::SVector{2,T}, count::Int) where T
@@ -413,7 +415,7 @@ the first piece; their exit counterparts are retained only on the last piece.
 
 # Enzyme
 
-Forward mode only, and only on Julia 1.13, not on 1.12. The keywords `slices`, `max_step` and
+Forward mode, and on Julia 1.13 reverse mode. The keywords `slices`, `max_step` and
 `sample_integrator_steps` of [`twiss`](@ref) are an error inside a derivative.
 
 ```julia
@@ -442,15 +444,24 @@ function refine_lattice(lat::Lattice;
 end
 
 """
-    _resolved_elements(lat, ctx)
+    _resolved_elements(lat, ctx) -> Vector
 
-Element vector with every time-varying element materialized at `ctx`. Returns
-`lat.elements` itself when the lattice is static, so the common case allocates
-nothing.
+The elements of `lat` with the time-dependent ones replaced by their values at `ctx`.
 """
-function _resolved_elements(lat::Lattice, ctx::TimeContext)
-    any(e -> e isa TimeVaryingElement, lat.elements) || return lat.elements
-    return [_resolve_for_time(elem, ctx) for elem in lat.elements]
+# The choice depends on the type alone. It must not be made by looking at the elements: with a
+# branch between the vector of the lattice and a new one inside the loop over turns, the reverse
+# pass of Enzyme 0.13.243 and 0.13.244 can skip a turn (Enzyme.jl issue 4492). For a single turn
+# all derivatives with respect to the lattice were then zero, without an error. Enzyme 0.13.247
+# refuses such a branch with an `EnzymeNoTypeError`.
+_resolved_elements(lat::Lattice{E}, ctx::TimeContext) where {E} =
+    isconcretetype(E) && !(E <: TimeVaryingElement) ? lat.elements : _elements_at(lat, ctx)
+
+function _elements_at(lat::Lattice, ctx::TimeContext)
+    now = Vector{AbstractElement}(undef, length(lat.elements))
+    for i in eachindex(lat.elements)                 # not a comprehension, for Enzyme
+        now[i] = _resolve_for_time(lat.elements[i], ctx)
+    end
+    return now
 end
 
 """
@@ -486,19 +497,18 @@ Use this before GPU adaptation so kernels only see concrete element structs.
 
 # Enzyme
 
-Forward mode only:
+Forward and reverse mode:
 
 ```julia
 using Enzyme, StaticArrays
 ramp(k) = Lattice(AbstractElement[timed(Quadrupole(0.25, 1.2); k1=k[1] + 0.1 * sin(Time()))])
 f(k) = linepass(materialize_lattice(ramp(k); time=0.3), SVector(1e-3, 0.0, 0.0, 0.0, 0.0, 0.0), Beam(3e9))[2]
-gradient(set_runtime_activity(Forward), f, [1.2])[1]      # [∂px/∂k1]
+gradient(set_runtime_activity(Reverse), f, [1.2])[1]      # [∂px/∂k1]
 ```
 """
 function materialize_lattice(lat::Lattice; time::Real=0.0, turn::Integer=0)
     ctx = TimeContext(Float64(time); turn=turn)
-    elems = [materialize(elem, ctx) for elem in lat.elements]
-    return Lattice(elems; name=lat.name, periodic=lat.periodic)
+    return Lattice(_elements_at(lat, ctx); name=lat.name, periodic=lat.periodic)
 end
 
 """
@@ -644,8 +654,7 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 ```
 
 The derivative of a lost particle is zero, although its coordinates are `NaN`: check the
-coordinates too. With `rad=2` the random numbers of `radiation_seed` are held fixed. Elements
-made with [`timed`](@ref) work in forward mode only.
+coordinates too. With `rad=2` the random numbers of `radiation_seed` are held fixed.
 """
 function track(lat::Lattice, r::SVector{6,S}, beam::Beam{T}=Beam(1.0e9);
                nturns::Integer=1, time::Real=zero(T), dt_turn::Real=zero(T),

@@ -1055,7 +1055,8 @@ f(k) = sum(abs2, track!(copy(bunch), GPULattice(fodo(k), Beam(3e9); dtype=Float6
 gradient(set_runtime_activity(Forward), f, [1.2, -1.2])[1]      # ∂(Σx²)/∂k
 ```
 
-Reverse mode compiles for about a minute. On a GPU use [`batch_jacobian!`](@ref).
+Reverse mode compiles for about a minute. On a GPU use [`batch_gradient!`](@ref) for the
+derivatives with respect to the lattice, and [`batch_jacobian!`](@ref) for the coordinates.
 """
 function track!(coords::AbstractMatrix{T}, gl::GPULattice{T};
                 nturns::Integer=1) where T

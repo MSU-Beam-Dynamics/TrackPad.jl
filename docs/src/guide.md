@@ -475,8 +475,8 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 | `track`, `track!`, `linepass`, `linepass!`, and `pass!` of every element, with radiation and longitudinal wakes | yes | yes |
 | `track!` and `batch_linepass!` with a `GPULattice` in CPU arrays | yes | yes |
 | `param_sweep_linepass!` in CPU arrays | yes | yes, but compiles for minutes |
-| `timed` elements, `materialize_lattice` | yes | no |
-| `refine_lattice` | only Julia 1.13 | no |
+| `timed` elements, `materialize_lattice` | yes | yes |
+| `refine_lattice` | yes | only Julia 1.13 |
 | `track!` with `threaded=true`, `cpu_batch_linepass!` | yes | yes |
 | `transfer_map`, `one_turn_map`, `findm66`, `fastfindm66` and their `_refpts` forms | yes | yes |
 | `tpsa_map`, `polyseries_one_turn_map`, `polyseries_variables` | yes | yes |
@@ -488,9 +488,13 @@ gradient(set_runtime_activity(Reverse), f, [1.2, -1.2])[1]      # [∂x/∂k1, �
 | `total_length`, `spos`, `deltap_from_deltae`, `deltae_from_deltap` | yes | yes |
 | `gaussian_beam_field`, `faddeeva_w`, `beambeam_amplitude`, `wakefieldfunc`, `wakefieldfunc_RLCWake`, `physical_wake_scale` | yes | yes |
 
-- `batch_jacobian!`, `batch_hessian_vector_product!` and `batch_hessian!` are derivatives taken with
-  Enzyme already. They are the way to get derivatives on a GPU, and must not be differentiated again.
-- The table is for Enzyme 0.13.243 on Julia 1.12 and 1.13, checked against finite differences.
+- `batch_gradient!`, `batch_jacobian!`, `batch_hessian_vector_product!` and `batch_hessian!` are
+  derivatives taken with Enzyme already, and must not be differentiated again. They are the way to
+  get derivatives on a GPU: [`batch_gradient!`](@ref gpu_lattice_gradient) with respect to the
+  parameters of the lattice, the others with respect to the coordinates. Reverse mode of Enzyme does
+  not work on a GPU; forward mode does.
+- The table was checked against finite differences with Enzyme 0.13.243 on Julia 1.12 and 1.13. The
+  examples of the docstrings are also tested with 0.13.247.
 - The derivative of a lost particle is zero although its coordinates are `NaN`, so an optimizer sees
   a flat function there. Check the coordinates too.
 - Make a random bunch outside of the derivative, and take emittances from `beam_covariance`.
@@ -677,7 +681,8 @@ still be seen.
 | RF cavity produces no kick | Direct cavity has `energy=0` | Set `energy=beam.energy` and `charge=beam.charge` |
 | GPU packing throws `ArgumentError` | Element or setting is unsupported | Keep that model on CPU or implement/test exact GPU support; do not remove physics silently |
 | `PolySeries has no known versions` when installing | TrackPad was added without PolySeries, which is not registered | Add both in one step, see [Installation](@ref) |
-| `Unsatisfiable requirements` for `Enzyme` | Enzyme is pinned below 0.13.243, or another package needs an older one | `Pkg.free("Enzyme")`, or use a separate environment |
+| `Unsatisfiable requirements` for `Enzyme` | Enzyme is pinned below 0.13.245, or another package needs an older one | `Pkg.free("Enzyme")`, or use a separate environment |
+| `Unsatisfiable requirements` for `GPUCompiler` or `LLVM` with Enzyme and a GPU package | CUDA is held at version 5, or Metal is in the same environment | Use CUDA 6 with Enzyme; keep Metal and Enzyme in separate environments |
 | `Enzyme` missing in tests | `test/runtests.jl` was run directly | Use `julia --project=. -e 'using Pkg; Pkg.test()'` |
 | Cross-code chromaticity differs | Convention or bend-model mismatch | Record `wrt`, `method` (and `dpp` for `:fd`), the RF state, and the bend model — see [Bend models](@ref bend_models) |
 | Metal type error | Metal does not support `Float64` kernels | Use `Float32` on Metal or `Float64` CPU/CUDA |

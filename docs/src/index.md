@@ -28,7 +28,9 @@ AI agents and integration tools should also read the [Agent Guide](@ref agent_gu
 | you need | version | for |
 |---|---|---|
 | Julia | 1.12 or newer | everything; tested on 1.12 and 1.13 |
-| Enzyme | 0.13.243 or newer (0.13 series) | derivatives only; not installed by default |
+| Enzyme | 0.13.245 or newer (0.13 series) | derivatives only; not installed by default |
+| CUDA | 5 or 6; 6 together with Enzyme | NVIDIA GPUs only; not installed by default |
+| Metal | 1; not together with Enzyme | Apple GPUs only; not installed by default |
 
 TrackPad and [PolySeries.jl](https://github.com/MSU-Beam-Dynamics/PolySeries.jl), which it needs
 for its optics, are not in the General registry yet. Install both from GitHub in one step:
@@ -48,7 +50,7 @@ alongside TrackPad — nothing else to configure:
 
 | capability | load | notes |
 |---|---|---|
-| derivatives | `using Enzyme` | 0.13.243 or newer |
+| derivatives | `using Enzyme` | 0.13.245 or newer |
 | NVIDIA GPU | `using CUDA` | `Float32`/`Float64` |
 | Apple GPU | `using Metal` | `Float32` only |
 | lattice plots | `using CairoMakie` (or another Makie backend) | `plot_lattice!` |
